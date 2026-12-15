@@ -1,0 +1,39 @@
+# Environment variables and secrets
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# AI models
+/models/
+*.gguf
+
+# Logs and temporary results
+/logs/
+*.log
+test-result.txt
+
+# Backups
+*.bak
+*.save
+
+# Flutter generated files
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# IDE
+.idea/
+*.iml
+
+# Operating system
+.DS_Store

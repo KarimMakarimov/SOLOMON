@@ -1,0 +1,281 @@
+
+import os
+import signal
+import socket
+import subprocess
+import time
+import traceback
+import urllib.request
+from pathlib import Path
+
+
+# --------------------------------------------------
+# PROJECT PATHS
+# --------------------------------------------------
+
+ROOT = Path.home() / "JARVIS"
+
+LLAMA_DIR = Path.home() / "Projects" / "llama.cpp"
+LLAMA_SERVER = LLAMA_DIR / "build" / "bin" / "llama-server"
+
+MODEL = ROOT / "models" / "Qwen3-8B-Q4_K_M.gguf"
+
+BACKEND = ROOT / "backend"
+PYTHON = BACKEND / ".venv" / "bin" / "python"
+
+FRONTEND_BUNDLE = (
+    ROOT / "frontend" / "build" / "linux" /
+    "x64" / "release" / "bundle"
+)
+GUI_APP = FRONTEND_BUNDLE / "jarvis_app"
+
+LOG_DIR = ROOT / "logs"
+LOG_DIR.mkdir(exist_ok=True)
+
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
+
+LLAMA_PORT = 8080
+API_PORT = 8000
+
+LLAMA_URL = f"http://127.0.0.1:{LLAMA_PORT}/v1/models"
+API_URL = f"http://127.0.0.1:{API_PORT}/health"
+
+LLAMA_COMMAND = [
+    str(LLAMA_SERVER),
+    "-m", str(MODEL),
+    "-ngl", "28",
+    "-c", "4096",
+    "--host", "127.0.0.1",
+    "--port", str(LLAMA_PORT),
+]
+
+API_COMMAND = [
+    str(PYTHON),
+    "-m", "uvicorn",
+    "api:app",
+    "--host", "127.0.0.1",
+    "--port", str(API_PORT),
+]
+
+
+# --------------------------------------------------
+# ENVIRONMENT
+# --------------------------------------------------
+
+ENV = os.environ.copy()
+
+# Make CUDA libraries available even when started
+# from the Ubuntu desktop instead of a terminal.
+cuda_path = "/usr/local/cuda/lib64"
+
+existing_path = ENV.get("LD_LIBRARY_PATH", "")
+
+ENV["LD_LIBRARY_PATH"] = (
+    cuda_path + ":" + existing_path
+    if existing_path
+    else cuda_path
+)
+
+ENV["PATH"] = (
+    "/usr/local/cuda/bin:" + ENV.get("PATH", "")
+)
+
+
+# --------------------------------------------------
+# PROCESS MANAGEMENT
+# --------------------------------------------------
+
+processes = {}
+log_handles = {}
+
+
+def check_files():
+    required = {
+        "llama-server": LLAMA_SERVER,
+        "model": MODEL,
+        "Python environment": PYTHON,
+        "JARVIS desktop application": GUI_APP,
+    }
+
+    for name, path in required.items():
+        if not path.exists():
+            raise FileNotFoundError(
+                f"{name} not found: {path}"
+            )
+
+
+def check_port(port, service):
+    with socket.socket(
+        socket.AF_INET,
+        socket.SOCK_STREAM
+    ) as sock:
+
+        result = sock.connect_ex(("127.0.0.1", port))
+
+        if result == 0:
+            raise RuntimeError(
+                f"Port {port} is already in use. "
+                f"Check whether {service} is already running."
+            )
+
+
+def start_process(name, command, cwd):
+    log_path = LOG_DIR / f"{name}.log"
+
+    log_file = open(
+        log_path,
+        "a",
+        encoding="utf-8",
+        buffering=1
+    )
+
+    process = subprocess.Popen(
+        command,
+        cwd=str(cwd),
+        env=ENV,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    processes[name] = process
+    log_handles[name] = log_file
+
+    print(f"[JARVIS] Started {name}. PID: {process.pid}")
+
+    return process
+
+
+def wait_for_service(name, process, url, timeout):
+    print(f"[JARVIS] Waiting for {name}...")
+
+    deadline = time.monotonic() + timeout
+
+    while time.monotonic() < deadline:
+
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"{name} exited with code {process.returncode}. "
+                f"Check {LOG_DIR / (name + '.log')}"
+            )
+
+        try:
+            with urllib.request.urlopen(
+                url,
+                timeout=3
+            ) as response:
+
+                if response.status == 200:
+                    print(f"[JARVIS] {name} is ready.")
+                    return
+
+        except Exception:
+            pass
+
+        time.sleep(1)
+
+    raise TimeoutError(
+        f"{name} did not become ready in {timeout} seconds. "
+        f"Check {LOG_DIR / (name + '.log')}"
+    )
+
+
+def stop_process(name):
+    process = processes.get(name)
+
+    if process is None or process.poll() is not None:
+        return
+
+    print(f"[JARVIS] Stopping {name}...")
+
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=10)
+
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+    except ProcessLookupError:
+        pass
+
+
+# --------------------------------------------------
+# MAIN
+# --------------------------------------------------
+
+def main():
+    try:
+        check_files()
+
+        # Make sure we do not conflict with old servers.
+        check_port(LLAMA_PORT, "llama-server")
+        check_port(API_PORT, "FastAPI")
+
+        # 1. Start the local model.
+        llama = start_process(
+            "llama-server",
+            LLAMA_COMMAND,
+            LLAMA_DIR
+        )
+
+        wait_for_service(
+            "llama-server",
+            llama,
+            LLAMA_URL,
+            timeout=180
+        )
+
+        # 2. Start the Python backend.
+        api = start_process(
+            "fastapi",
+            API_COMMAND,
+            BACKEND
+        )
+
+        wait_for_service(
+            "FastAPI",
+            api,
+            API_URL,
+            timeout=30
+        )
+
+        # 3. Open the desktop application.
+        print("[JARVIS] All systems are ready.")
+        print("[JARVIS] Opening desktop application...")
+
+        gui = start_process(
+            "desktop",
+            [str(GUI_APP)],
+            FRONTEND_BUNDLE
+        )
+
+        gui.wait()
+
+        print("[JARVIS] Desktop application closed.")
+
+    except KeyboardInterrupt:
+        print("\n[JARVIS] Shutdown requested.")
+
+    except Exception:
+        print("[JARVIS] Startup error:")
+        traceback.print_exc()
+        print(f"[JARVIS] Check logs in: {LOG_DIR}")
+
+    finally:
+        # Stop GUI first, then backend, then model.
+        stop_process("desktop")
+        stop_process("fastapi")
+        stop_process("llama-server")
+
+        for handle in log_handles.values():
+            handle.close()
+
+        print("[JARVIS] All managed processes stopped.")
+
+
+if __name__ == "__main__":
+    main()
