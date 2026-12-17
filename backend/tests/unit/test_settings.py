@@ -175,18 +175,20 @@ SYSTEM_PYTHON = Path("/usr/bin/python3")
 
 
 @pytest.mark.skipif(not SYSTEM_PYTHON.exists(), reason="no system Python")
-def test_launcher_loads_settings_with_the_system_python(tmp_path):
-    """The desktop entry runs launcher.py with /usr/bin/python3 (no venv)."""
+def test_runtime_manager_loads_settings_with_the_system_python(tmp_path):
+    """The desktop entry runs launcher.py with /usr/bin/python3 (no venv);
+    the Runtime Manager (roadmap 4.2) builds its commands from these settings."""
 
     script = (
-        "import importlib.util, json\n"
-        f"spec = importlib.util.spec_from_file_location('launcher', {str(PROJECT_ROOT / 'launcher.py')!r})\n"
-        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
-        "print(json.dumps({'llama': m.LLAMA_COMMAND[-4:], 'api': m.API_COMMAND[-4:],"
-        " 'llama_url': m.LLAMA_URL, 'api_url': m.API_URL, 'log_dir': str(m.LOG_DIR),"
-        " 'child_port': m.ENV['SOLOMON_API_PORT']}))\n"
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(PROJECT_ROOT)!r})\n"
+        "from runtime.config import load_config\n"
+        "c = load_config()\n"
+        "print(json.dumps({'llama': c.llama_command[-4:], 'api': c.api_command[-4:],"
+        " 'llama_url': c.llama_url, 'api_url': c.api_url, 'log_dir': str(c.log_dir),"
+        " 'child_port': c.environment['SOLOMON_API_PORT'], 'pythonpath': 'PYTHONPATH' in c.environment}))\n"
     )
-    environment = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
+    environment = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": "/opt/ros/lib",
                    "SOLOMON_API_PORT": "9001", "SOLOMON_LOG_DIR": str(tmp_path / "logs")}
 
     completed = subprocess.run(
@@ -200,10 +202,11 @@ def test_launcher_loads_settings_with_the_system_python(tmp_path):
     assert result == {
         "llama": ["--host", "127.0.0.1", "--port", "8080"],
         "api": ["--host", "127.0.0.1", "--port", "9001"],
-        "llama_url": "http://127.0.0.1:8080/v1/models",
-        "api_url": "http://127.0.0.1:9001/health",
+        "llama_url": "http://127.0.0.1:8080",
+        "api_url": "http://127.0.0.1:9001",
         "log_dir": str(tmp_path / "logs"),
         "child_port": "9001",
+        "pythonpath": False,
     }
 
 

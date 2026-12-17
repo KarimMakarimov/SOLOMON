@@ -28,7 +28,7 @@
 | TD-11 | No database migrations; unused `memories` table | S2 | DB | ✅ migrations in 3.8; `memories` still unused |
 | TD-12 | Orphaned document files; no delete path | S2 | Documents | ✅ resolved in 3.9 |
 | TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
-| TD-14 | Launcher is not a runtime manager | S2 | Runtime | 4 |
+| TD-14 | Launcher is not a runtime manager | S2 | Runtime | 4 (4.2 ✅; restart policy and logs in 4.3) |
 | TD-15 | Generic error surfacing | S2 | API / UX | 5 |
 | TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
@@ -146,6 +146,8 @@
 ### TD-14 — Launcher is not a runtime manager (S2)
 - **Verified:** no PostgreSQL check before start, no RAM/VRAM check, no restart policy, no model-identity verification, logs appended forever.
 - **Fix:** Phase 4.
+
+> **Progress (task 4.2, 2026-12-17):** `runtime/` Runtime Manager — configuration and file checks, disk (stop below 2 GiB) and RAM/VRAM (warning) checks, PostgreSQL login through the venv before anything starts, model identity from `/props`, ordered start with health waits, reverse shutdown also on SIGTERM/SIGHUP, diagnostics with log tails in `logs/runtime.log` and a desktop notification. Remaining for 4.3: restart policy, log rotation, `solomon doctor`.
 
 ### TD-15 — Generic error surfacing (S2)
 - **Verified:** all model/agent failures map to "Local model or agent execution failed." / "Model generation or agent execution failed."

@@ -39,13 +39,13 @@
 |---|---|---|
 | `Qwen3-8B-Q4_K_M.gguf` | 5.0 GB | No — used until 2026-12-17, kept for comparison |
 | `Qwen3.5-9B-Q4_K_M.gguf` | 5.8 GB | No (historical `logs/qwen35-server.log`) |
-| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | **Yes** — canonical model (ADR-001), set in `launcher.py` |
+| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | **Yes** — canonical model (ADR-001), `SOLOMON_MODEL_PATH` default; started by `runtime/config.py` |
 
 ### Model configuration (ADR-001, decided 2026-12-17)
 
 The audit found the code running Qwen3-8B (`-ngl 28`) while the blueprint specified GPT-OSS-20B. The owner confirmed GPT-OSS-20B as the target; after benchmarking, `launcher.py` now runs:
 
-| Parameter | Blueprint | Now (`launcher.py`) |
+| Parameter | Blueprint | Now (`runtime/config.py`) |
 |---|---|---|
 | Model | GPT-OSS-20B MXFP4 | **GPT-OSS-20B MXFP4** |
 | llama-server port | 8081 | 8080 (unchanged; see benchmark report) |
@@ -69,27 +69,31 @@ Cold load of GPT-OSS-20B: ~60 s; warm: ~10 s. Server RSS ~11.5 GiB (memory-mappe
 ## 2. Process topology
 
 ```
-launcher.py (foreground, Python stdlib only; hosts/ports/paths from backend/settings.py)
+launcher.py → runtime/ Runtime Manager (foreground, Python stdlib only; hosts/ports/paths from backend/settings.py)
  ├── llama-server   127.0.0.1:8080   GPT-OSS-20B, --fit on, -c 8192  cwd ~/Projects/llama.cpp
  ├── uvicorn api:app 127.0.0.1:8001  FastAPI backend               cwd backend/
  └── solomon_app    Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
 
-PostgreSQL 17 — system service, NOT managed by the launcher
+PostgreSQL 17 — system service, checked (not started) by the Runtime Manager
 LibreOffice — spawned on demand by the Excel validator (headless, per call)
 ```
 
-Startup sequence (`launcher.py`):
+Runtime Manager (task 4.2, package `runtime/`, replaces the launcher logic; `launcher.py` is a thin entry point and the desktop entries are unchanged). `python3 launcher.py` starts everything and stops when the app closes; `--no-gui` starts the model and the API (Ctrl-C to stop); `--check` runs the checks only. Exit codes: 0 normal stop, 1 a step failed, 2 invalid settings.
 
-1. Check that llama-server binary, model file, venv Python and GUI bundle exist.
-2. Refuse to start if the llama-server or API port (default 8080 / 8001) is already in use.
-3. Start llama-server; poll `GET /v1/models` until 200 (timeout 180 s).
-4. Start uvicorn; poll `GET /health` until 200 (timeout 30 s). `/health` also checks PostgreSQL.
-5. Start the GUI and block until it exits.
-6. On exit / Ctrl-C / error: SIGTERM each process group (GUI → API → model), SIGKILL after 10 s.
+1. **Configuration:** settings load and validate (`backend/settings.py`); llama-server and the backend Python exist and are executable; the model file starts with the GGUF magic; `backend/.env` exists (warning if other users can read it); the app bundle exists (GUI mode).
+2. **Resources** (owner decision: disk stops, RAM/VRAM warn): free disk under the storage root and the log directory ≥ 2 GiB; free VRAM ≥ 1 GiB (`nvidia-smi`; none → CPU-only warning); available RAM ≥ model size + 2 GiB − free VRAM.
+3. **Ports:** model and API ports free.
+4. **PostgreSQL** (owner decision: through the venv): `backend/.venv/bin/python -m migrations status` logs in with `backend/.env` as the API will; refused connection, wrong password and missing database get a specific hint. PostgreSQL is not started (system service, needs sudo).
+5. **llama-server:** started in its own process group; `GET /health` until 200 (503 while loading; timeout 180 s).
+6. **Model identity** (owner decision): `GET /props` `model_path` must be the configured `SOLOMON_MODEL_PATH` (symlinks resolved).
+7. **FastAPI:** started; `GET /health` until 200 (API and database; timeout 60 s).
+8. **Desktop app:** started; closing it shuts the stack down.
 
-Logs: `logs/<name>.log`, appended, no rotation. Status: **Implemented** (no tests). The audit trail `logs/audit.jsonl` is separate and rotated (§3.4).
+All checks of steps 1–4 run and are listed before the start stops, so one run shows every problem. A failure at any step stops with the step, message, hint, log path and the last 15 lines of the service's log; already started services are stopped. Shutdown (app closed, Ctrl-C, SIGTERM at logout, SIGHUP) runs in reverse order: SIGTERM to each process group, SIGKILL after 10 s; further signals are ignored while stopping. Children get the settings as `SOLOMON_*` variables, CUDA paths, and no `PYTHONPATH` (a sourced ROS 2 environment would break the venv).
 
-Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), restart policy, model-identity check, configuration validation.
+Logs: `logs/runtime.log` (the manager's own report; the desktop entry has no terminal, so a failed start also raises a desktop notification via `notify-send`), `logs/<service>.log` per service, appended, no rotation yet (4.3). The audit trail `logs/audit.jsonl` is separate and rotated (§3.4).
+
+Not yet (4.3): restart policy for crashed services, log rotation, `solomon doctor`.
 
 ---
 
@@ -101,7 +105,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 |---|---|---|---|
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
-| `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables; stdlib only, also used by `launcher.py` | Tested |
+| `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables; stdlib only, also used by the Runtime Manager (`runtime/`) | Tested |
 | `security/` | ~1580 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
@@ -306,7 +310,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (962 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
+| pytest (991 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -384,10 +388,10 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | Document upload & Markdown conversion | Implemented |
 | Document-grounded answers (keyword retrieval) | Implemented |
 | Excel create / read / validate with real recalculation | Tested |
-| Process launcher | Implemented |
+| Process launcher | Implemented — Runtime Manager (`runtime/`, task 4.2) |
 | Unified tool registry with risk/permissions | Tested (tasks 2.1–2.2) |
 | Security manager / approval gates | Not implemented |
-| Runtime manager (health, restart, resources) | Partial (launcher only) |
+| Runtime manager (health, restart, resources) | Partial — checks, ordered start, health waits, model identity, reverse shutdown (4.2); restart policy, log rotation, doctor pending (4.3) |
 | Planner / multi-step orchestrator | Partial (single ReAct-style loop with budgets) |
 | Information router / internet research | Not implemented |
 | Memory & knowledge base / vector search | Not implemented (`memories` table unused) |

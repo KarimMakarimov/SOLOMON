@@ -11,6 +11,8 @@ import argparse
 import json
 import sys
 
+import psycopg
+
 from database import connect_direct
 from migrations import MigrationError, apply, status
 
@@ -27,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     except MigrationError as error:
         print(f"Migration error: {error}", file=sys.stderr)
         return 1
+    except (ValueError, psycopg.Error) as error:
+        # Connection problems: one line for people and for the Runtime Manager.
+        message = " ".join(str(error).split()) or type(error).__name__
+        print(f"Database connection failed: {message}", file=sys.stderr)
+        return 2
     print(json.dumps(result, indent=2))
     return 0
 
