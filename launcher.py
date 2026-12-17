@@ -13,7 +13,7 @@ from pathlib import Path
 # PROJECT PATHS
 # --------------------------------------------------
 
-ROOT = Path.home() / "JARVIS"
+ROOT = Path(__file__).resolve().parent
 
 LLAMA_DIR = Path.home() / "Projects" / "llama.cpp"
 LLAMA_SERVER = LLAMA_DIR / "build" / "bin" / "llama-server"
@@ -30,7 +30,7 @@ FRONTEND_BUNDLE = (
 GUI_APP = FRONTEND_BUNDLE / "jarvis_app"
 
 LOG_DIR = ROOT / "logs"
-LOG_DIR.mkdir(exist_ok=True)
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # --------------------------------------------------
@@ -38,7 +38,7 @@ LOG_DIR.mkdir(exist_ok=True)
 # --------------------------------------------------
 
 LLAMA_PORT = 8080
-API_PORT = 8000
+API_PORT = 8001
 
 LLAMA_URL = f"http://127.0.0.1:{LLAMA_PORT}/v1/models"
 API_URL = f"http://127.0.0.1:{API_PORT}/health"
@@ -47,7 +47,7 @@ LLAMA_COMMAND = [
     str(LLAMA_SERVER),
     "-m", str(MODEL),
     "-ngl", "28",
-    "-c", "4096",
+    "-c", "8192",
     "--host", "127.0.0.1",
     "--port", str(LLAMA_PORT),
 ]
