@@ -2,7 +2,8 @@
 
 > Status: audit snapshot, 2026-12-17 (commit `c971d21`, branch `main`).
 > Updated 2026-12-17 for roadmap task 2.1 (unified tool registry, pytest, requirements) — see §3.4 and §3.7 —
-> and for ADR-001 (canonical model GPT-OSS-20B) — see §1 and `docs/benchmarks/2026-12-17-model-selection.md`.
+> and for ADR-001 (canonical model GPT-OSS-20B) — see §1 and `docs/benchmarks/2026-12-17-model-selection.md` —
+> and for task 2.2 (enforced tool time budgets) — see §3.4.
 > Source: read-only inspection of the repository, the running machine, PostgreSQL and service logs.
 > This document describes what **exists**, not what is planned. See `TARGET_ARCHITECTURE.md` for the plan.
 
@@ -171,7 +172,7 @@ Package `backend/tools/` (roadmap task 2.1). Status: **Tested**.
 | `build_default_registry()` | `tools/__init__.py` | The application's tool set, in model-presentation order |
 | Built-in declarations | `tools/builtin/calculators.py`, `tools/builtin/excel.py` | Calculator handlers + schemas; risk/permissions/timeouts for the Excel handlers that remain in `document_agent/excel/tools.py` |
 
-| Tool | Risk | Permissions | Declared timeout | Side effects |
+| Tool | Risk | Permissions | Timeout | Side effects |
 |---|---|---|---|---|
 | `calculate_area` | low | — | 5 s | none |
 | `calculate_average` | low | — | 5 s | none |
@@ -189,7 +190,9 @@ Behaviour:
 - Audit: one JSON record per call on logger `solomon.audit` — call ID, tool, registered, risk, permissions, argument **keys only**, ok, error code, duration. Argument values are never logged; rejection warnings log the error code only.
 - Unexpected handler exceptions return `"Tool execution failed."`; details go to the server log only.
 
-Not yet present: timeout **enforcement** (declared only; task 2.2), cancellation, approval gates (3.4), persistent audit storage (3.5).
+- Time budgets (task 2.2): handlers run in a bounded worker pool (4 threads, `solomon-tool-*`). The caller waits at most `timeout_s`, queueing included, then gets `TIMEOUT` (`"Tool 'x' did not finish within N seconds."`). A call that has not started yet is cancelled and never runs. A running handler cannot be killed (Python threads): it is *abandoned*, keeps its worker until it returns, and its late completion is written to the audit log (`abandoned_tool_call_finished`). Tools that can hang must also enforce internal limits (Excel validation stops LibreOffice after 120 s; its executor budget is 180 s).
+
+Not yet present: forced termination of running handlers (would need process isolation), approval gates (3.4), persistent audit storage (3.5).
 
 Verified end-to-end on 2026-12-17 with Qwen3-8B (`-ngl 28`, ctx 8192) and again after the switch with GPT-OSS-20B (`--fit on`, ctx 8192): `POST /temporary-chat` produced correct `calculate_average` (13.375) and `celsius_to_fahrenheit` (98.6 °F) calls in one round with audit records; `POST /temporary-chat/stream` emitted `tool_start` / `tool_result` for `calculate_area` (28.0).
 
@@ -236,7 +239,7 @@ Status: **Tested** (both smoke tests pass; LibreOffice recalculation produces th
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (95 tests, ~4 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script |
+| pytest (108 tests, ~5 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -285,7 +288,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 | Area | Present | Missing |
 |---|---|---|
-| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; high risk refused; audit log (keys only) | Approval gates, timeout enforcement, persistent audit store |
+| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; high risk refused; enforced time budgets; audit log (keys only) | Approval gates, killing hung handlers, persistent audit store |
 | Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
 | Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
 | Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |
@@ -308,7 +311,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | Document-grounded answers (keyword retrieval) | Implemented |
 | Excel create / read / validate with real recalculation | Tested |
 | Process launcher | Implemented |
-| Unified tool registry with risk/permissions | Tested (task 2.1; timeout enforcement pending) |
+| Unified tool registry with risk/permissions | Tested (tasks 2.1–2.2) |
 | Security manager / approval gates | Not implemented |
 | Runtime manager (health, restart, resources) | Partial (launcher only) |
 | Planner / multi-step orchestrator | Partial (single ReAct-style loop with budgets) |

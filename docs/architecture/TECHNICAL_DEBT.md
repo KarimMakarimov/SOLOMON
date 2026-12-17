@@ -16,7 +16,7 @@
 | ID | Title | Severity | Area | Roadmap phase |
 |---|---|---|---|---|
 | TD-01 | No unified tool registry / executor — **resolved in 2.1** | S1 | Tools | 2 |
-| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **partly resolved in 2.1** (timeouts declared, not enforced) | S1 | Tools / Security | 2–3 |
+| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **mostly resolved in 2.1–2.2** (approval gates and persistent audit pending) | S1 | Tools / Security | 2–3 |
 | TD-03 | Duplicated agent loops | S1 | Agent | 2, 5 |
 | TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
@@ -59,7 +59,9 @@
 - **Impact:** impossible to introduce medium/high-risk tools safely; no forensic trail.
 - **Fix:** part of Phase 2 (`risk_level`, `permissions`, `timeout_s`, audit record per call) and Phase 3 (Permission Manager, approval gates).
 
-> **Status after task 2.1:** risk levels, permissions and declared timeouts exist; high risk is refused; audit records go to logger `solomon.audit` (keys only). Remaining: timeout enforcement (2.2), approval gates (3.4), persistent audit store (3.5).
+> **Status after task 2.1:** risk levels, permissions and declared timeouts exist; high risk is refused; audit records go to logger `solomon.audit` (keys only). Remaining: approval gates (3.4), persistent audit store (3.5).
+>
+> **Status after task 2.2:** time budgets enforced via a bounded worker pool; queued calls past their budget are cancelled; running handlers that overrun are abandoned (cannot be killed) and their late completion is audited.
 
 ### TD-03 — Duplicated agent loops (S1)
 - **Where:** `generate_reply()` `api.py:409-485` and `stream_model_response()` `api.py:593-787`.
@@ -84,7 +86,7 @@
 - **Impact:** environment cannot be reproduced; regressions are not detected.
 - **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
 
-> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests. Remaining: CI.
+> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2). Remaining: CI.
 
 ### TD-07 — Model configuration diverges from documentation (S1)
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.

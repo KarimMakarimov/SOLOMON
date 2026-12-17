@@ -37,6 +37,7 @@ class ToolErrorCode(str, Enum):
     INVALID_REQUEST = "INVALID_REQUEST"
     INVALID_ARGUMENTS = "INVALID_ARGUMENTS"
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
+    TIMEOUT = "TIMEOUT"
     TOOL_ERROR = "TOOL_ERROR"
     INVALID_OUTPUT = "INVALID_OUTPUT"
     INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -51,8 +52,8 @@ class ToolSpec:
 
     ``input_schema`` is a JSON Schema (draft 2020-12) object schema. It is sent
     to the model and enforced by the executor before the handler runs.
-    ``timeout_s`` is the declared execution budget; enforcement by the
-    executor is planned (roadmap task 2.2).
+    ``timeout_s`` is the execution budget enforced by the executor; it
+    includes time spent waiting for a free worker.
     """
 
     name: str

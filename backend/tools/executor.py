@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 from jsonschema.exceptions import best_match
@@ -23,6 +26,9 @@ MAX_LOGGED_NAME_CHARS = 80
 # Until approval gates exist (roadmap task 3.4) high-risk tools are refused.
 DEFAULT_AUTO_ALLOWED_RISKS = frozenset({RiskLevel.LOW, RiskLevel.MEDIUM})
 
+# Upper bound on tool handlers running at the same time.
+DEFAULT_MAX_WORKERS = 4
+
 
 def _truncate(text: str, limit: int = MAX_ERROR_MESSAGE_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
@@ -32,20 +38,51 @@ class ToolExecutor:
     """Run one tool call through the standard pipeline.
 
     lookup -> argument parsing -> JSON Schema validation -> risk policy ->
-    handler -> output check -> audit record -> ToolResult
+    handler (bounded worker pool, time budget) -> output check ->
+    audit record -> ToolResult
 
     Never raises for tool-related failures; every outcome is a ToolResult.
+
+    Time budgets: the caller waits at most ``ToolSpec.timeout_s`` (queueing
+    included) and then receives a TIMEOUT result. A call that has not started
+    yet is cancelled and never runs. Python threads cannot be killed, so a
+    handler that is already running is *abandoned*: it keeps its worker until
+    it returns, its late completion is logged and audited, and
+    ``abandoned_runs`` reports how many are still running. Tools that may
+    hang must therefore enforce their own internal limits as well (the Excel
+    validator stops LibreOffice after 120 s).
     """
 
     def __init__(
         self,
         registry: ToolRegistry,
         auto_allowed_risks: frozenset[RiskLevel] = DEFAULT_AUTO_ALLOWED_RISKS,
+        max_workers: int = DEFAULT_MAX_WORKERS,
     ) -> None:
         if RiskLevel.HIGH in auto_allowed_risks:
             raise ValueError("High-risk tools can never be auto-allowed.")
+        if not isinstance(max_workers, int) or max_workers < 1:
+            raise ValueError("max_workers must be a positive integer.")
         self._registry = registry
         self._auto_allowed_risks = frozenset(auto_allowed_risks)
+        self._pool = ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix="solomon-tool",
+        )
+        self._abandoned_lock = threading.Lock()
+        self._abandoned_runs = 0
+
+    @property
+    def abandoned_runs(self) -> int:
+        """Handlers that exceeded their budget and are still running."""
+
+        with self._abandoned_lock:
+            return self._abandoned_runs
+
+    def shutdown(self, wait: bool = True) -> None:
+        """Stop accepting work; optionally wait for running handlers."""
+
+        self._pool.shutdown(wait=wait, cancel_futures=True)
 
     @property
     def registry(self) -> ToolRegistry:
@@ -67,7 +104,7 @@ class ToolExecutor:
             arguments = self._parse_arguments(raw_arguments)
             self._validate_arguments(spec, arguments)
             self._check_policy(spec)
-            result = spec.handler(arguments)
+            result = self._run_handler(spec, arguments, call_id)
             self._check_output(result)
             outcome = self._result(spec.name, call_id, started, result=result)
 
@@ -171,6 +208,56 @@ class ToolExecutor:
                 f"Tool '{spec.name}' is {spec.risk_level.value}-risk and requires "
                 "explicit user approval, which is not available yet.",
             )
+
+    def _run_handler(self, spec: ToolSpec, arguments: dict[str, Any], call_id: str) -> Any:
+        future = self._pool.submit(spec.handler, arguments)
+        try:
+            return future.result(timeout=spec.timeout_s)
+        except TimeoutError:
+            pass
+
+        if future.cancel():
+            logger.warning(
+                "Tool %s (%s) timed out before a worker was free; it will not run.",
+                spec.name,
+                call_id,
+            )
+        elif future.done():
+            # Finished in the instant between the timeout and the check.
+            return future.result()
+        else:
+            with self._abandoned_lock:
+                self._abandoned_runs += 1
+            future.add_done_callback(partial(self._on_abandoned_done, spec.name, call_id))
+            logger.warning(
+                "Tool %s (%s) exceeded its %g s budget and was abandoned while running.",
+                spec.name,
+                call_id,
+                spec.timeout_s,
+            )
+
+        raise _ToolFailure(
+            ToolErrorCode.TIMEOUT,
+            f"Tool '{spec.name}' did not finish within {spec.timeout_s:g} seconds.",
+        )
+
+    def _on_abandoned_done(self, tool: str, call_id: str, future: Future) -> None:
+        with self._abandoned_lock:
+            self._abandoned_runs -= 1
+        error = future.exception()
+        audit_logger.info(json.dumps({
+            "event": "abandoned_tool_call_finished",
+            "call_id": call_id,
+            "tool": tool,
+            "ok": error is None,
+            "error_type": type(error).__name__ if error else None,
+        }))
+        logger.warning(
+            "Abandoned tool %s (%s) finished after its timeout (ok=%s).",
+            tool,
+            call_id,
+            error is None,
+        )
 
     @staticmethod
     def _check_output(result: Any) -> None:
