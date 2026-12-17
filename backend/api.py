@@ -4,9 +4,9 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager, closing
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
-from openai import OpenAI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from openai import OpenAI, Timeout
 from pydantic import BaseModel, Field
 
 
@@ -16,7 +16,9 @@ from agent import (
     ApprovalRequested,
     ApprovalResolved,
     ChatModel,
+    EmptyModelResponse,
     ModelSettings,
+    ModelWaiting,
     RoundFinished,
     RoundStarted,
     TextDelta,
@@ -25,6 +27,8 @@ from agent import (
     run_agent,
 )
 from database import get_connection, start as start_database, stop as stop_database
+from llm import ErrorCode, LLMError, LLMGateway, classify
+from llm.errors import RETRY_AFTER_S
 from settings import get_settings
 from document_engine.context.document_context_builder import (
     build_document_context,
@@ -150,10 +154,20 @@ MODEL_NAME = SETTINGS.model_name
 MAX_AGENT_ROUNDS = 25
 MAX_TOOL_CALLS = 20
 
+# Connecting fails within 5 s, so a stopped or restarting model is reported
+# quickly as MODEL_UNAVAILABLE; generation may take up to 300 s as before.
+# No automatic retries: the app offers "Retry" (roadmap 4.4).
 client = OpenAI(
     base_url=MODEL_BASE_URL,
     api_key="local",
-    timeout=300.0,
+    timeout=Timeout(300.0, connect=5.0),
+    max_retries=0,
+)
+
+# One model turn at a time by default (roadmap 4.4, TD-13).
+LLM_GATEWAY = LLMGateway(
+    concurrency=SETTINGS.llm_concurrency,
+    queue_timeout_s=SETTINGS.llm_queue_timeout_s,
 )
 
 SYSTEM_MESSAGE = {
@@ -328,6 +342,7 @@ def _agent_events(
             client=client,
             settings=ModelSettings(model=MODEL_NAME, tools=TOOLS, temperature=0.7),
             stream=stream,
+            gateway=LLM_GATEWAY,
         ),
         execute_tool=execute_tool_call,
         max_rounds=MAX_AGENT_ROUNDS,
@@ -402,11 +417,26 @@ def generate_reply(
         raise RuntimeError("The agent finished without an answer.")
 
     except Exception as error:
-        logger.exception("Agent response generation failed")
-        raise HTTPException(
-            status_code=502,
-            detail="Local model or agent execution failed.",
-        ) from error
+        typed = _typed_error(error)
+        if typed is error:
+            raise
+        raise typed from error
+
+
+def _typed_error(error: BaseException) -> LLMError:
+    """Typed error for the client (roadmap 4.4, TD-15); the cause goes to the log."""
+
+    if isinstance(error, EmptyModelResponse):
+        typed = LLMError(ErrorCode.MODEL_ERROR, cause=str(error))
+    elif isinstance(error, LLMError):
+        typed = error
+    else:
+        typed = classify(error)
+    if typed.code is ErrorCode.INTERNAL_ERROR:
+        logger.error("Agent failed: %s", typed.cause, exc_info=error)
+    else:
+        logger.warning("Agent failed with %s: %s", typed.code.value, typed.cause)
+    return typed
 
 
 def save_exchange(
@@ -489,6 +519,13 @@ def _sse_payload(event: AgentEvent) -> dict[str, Any]:
             "type": "agent_status",
             "status": "thinking",
             "message": "Analyzing request",
+            "round": event.round,
+        }
+    if isinstance(event, ModelWaiting):
+        return {
+            "type": "agent_status",
+            "status": "waiting_for_model",
+            "message": "Waiting for the model (busy with another chat)",
             "round": event.round,
         }
     if isinstance(event, TextDelta):
@@ -582,12 +619,10 @@ def stream_model_response(
         logger.info("Client disconnected from streaming")
         raise
 
-    except Exception:
-        logger.exception("Agent streaming failed")
-        yield make_sse_event({
-            "type": "error",
-            "error": "Model generation or agent execution failed.",
-        })
+    except Exception as error:
+        typed = _typed_error(error)
+        # "error" keeps the message where older clients look for it.
+        yield make_sse_event({"type": "error", "error": typed.message, **typed.body()})
 
     finally:
         # Closes the open model stream, also when the client disconnected.
@@ -597,6 +632,20 @@ def stream_model_response(
 # ============================================================
 # APPROVALS
 # ============================================================
+
+@app.exception_handler(LLMError)
+async def llm_error_response(request: Request, error: LLMError) -> JSONResponse:
+    """``{"detail": message, "error": {code, message, retryable}}`` (roadmap 4.4)."""
+
+    headers = {}
+    if error.code in RETRY_AFTER_S:
+        headers["Retry-After"] = str(RETRY_AFTER_S[error.code])
+    return JSONResponse(
+        status_code=error.http_status,
+        content={"detail": error.message, "error": error.body()},
+        headers=headers,
+    )
+
 
 @app.post("/approvals/{approval_id}")
 def decide_approval(approval_id: str, body: ApprovalDecisionRequest):

@@ -12,7 +12,8 @@ from __future__ import annotations
 import httpx2 as httpx
 import openai
 import pytest
-from fastapi import HTTPException
+
+from llm import ErrorCode, LLMError
 
 import api
 from tests.fakes.fake_llm import (
@@ -114,7 +115,17 @@ def checking(round_number: int) -> dict:
 
 COMPLETE = {"type": "agent_status", "status": "complete", "message": "Response ready"}
 DONE = {"done": True}
-ERROR = {"type": "error", "error": "Model generation or agent execution failed."}
+def sse_error(code: str, message: str, retryable: bool) -> dict:
+    return {"type": "error", "error": message, "code": code, "message": message, "retryable": retryable}
+
+
+UNAVAILABLE = sse_error(
+    "MODEL_UNAVAILABLE",
+    "The local model is not available right now; it may be starting or restarting. Try again in a minute.",
+    True,
+)
+EMPTY = sse_error("MODEL_ERROR", "The model could not produce an answer.", True)
+INTERNAL = sse_error("INTERNAL_ERROR", "Something went wrong while preparing the answer.", False)
 
 
 def tokens(text: str) -> list[dict]:
@@ -554,7 +565,7 @@ def test_tool_call_limit(install, saved, tool_calls, streaming):
 def test_stream_empty_response(install, saved):
     fake = install(reply("", reasoning=SECRET_REASONING))
 
-    assert stream_persistent() == [thinking(1), ERROR]
+    assert stream_persistent() == [thinking(1), EMPTY]
     assert saved == []
     assert all(s.closed for s in fake.streams)
 
@@ -562,10 +573,10 @@ def test_stream_empty_response(install, saved):
 def test_blocking_empty_response(install, saved):
     install(reply("", reasoning=SECRET_REASONING))
 
-    with pytest.raises(HTTPException) as excinfo:
+    with pytest.raises(LLMError) as excinfo:
         api.generate_reply(HISTORY)
-    assert excinfo.value.status_code == 502
-    assert excinfo.value.detail == "Local model or agent execution failed."
+    assert excinfo.value.code is ErrorCode.MODEL_ERROR and excinfo.value.http_status == 502
+    assert excinfo.value.message == "The model could not produce an answer."
 
 
 def test_stream_empty_response_after_tool(install, saved, tool_calls):
@@ -573,16 +584,16 @@ def test_stream_empty_response_after_tool(install, saved, tool_calls):
 
     events = stream_persistent()
 
-    assert events[-3:] == [checking(1), thinking(2), ERROR]
+    assert events[-3:] == [checking(1), thinking(2), EMPTY]
     assert saved == []
 
 
 def test_blocking_empty_response_after_tool(install, saved, tool_calls):
     install(tool_turn(call("calculate_area", AREA_ARGS, id="call_a")), reply(""))
 
-    with pytest.raises(HTTPException) as excinfo:
+    with pytest.raises(LLMError) as excinfo:
         api.generate_reply(HISTORY)
-    assert excinfo.value.status_code == 502
+    assert excinfo.value.code is ErrorCode.MODEL_ERROR and excinfo.value.http_status == 502
 
 
 # ---------------------------------------------------------------------------
@@ -599,16 +610,16 @@ def connection_error() -> openai.APIConnectionError:
 def test_stream_client_error_on_open(install, saved):
     install(failure(connection_error()))
 
-    assert stream_persistent() == [thinking(1), ERROR]
+    assert stream_persistent() == [thinking(1), UNAVAILABLE]
     assert saved == []
 
 
 def test_blocking_client_error(install, saved):
     install(failure(connection_error()))
 
-    with pytest.raises(HTTPException) as excinfo:
+    with pytest.raises(LLMError) as excinfo:
         api.generate_reply(HISTORY)
-    assert excinfo.value.status_code == 502
+    assert excinfo.value.code is ErrorCode.MODEL_UNAVAILABLE and excinfo.value.http_status == 503
     assert isinstance(excinfo.value.__cause__, openai.APIConnectionError)
 
 
@@ -623,7 +634,7 @@ def test_stream_client_error_after_tool_round(install, saved, tool_calls):
         tool_result("call_a", "calculate_area", 1, result={"area": 6, "unit": "square units"}),
         checking(1),
         thinking(2),
-        ERROR,
+        UNAVAILABLE,
     ]
     assert saved == []
 
@@ -631,19 +642,21 @@ def test_stream_client_error_after_tool_round(install, saved, tool_calls):
 def test_blocking_client_error_after_tool_round(install, saved, tool_calls):
     install(tool_turn(call("calculate_area", AREA_ARGS, id="call_a")), failure(connection_error()))
 
-    with pytest.raises(HTTPException) as excinfo:
+    with pytest.raises(LLMError) as excinfo:
         api.generate_reply(HISTORY)
-    assert excinfo.value.status_code == 502
+    assert excinfo.value.code is ErrorCode.MODEL_UNAVAILABLE and excinfo.value.http_status == 503
     assert len(tool_calls) == 1
 
 
 def test_stream_broken_mid_response_is_closed(install, saved):
     # role chunk + 2 tokens are delivered, then the connection breaks.
-    fake = install(FakeTurn(tokens=tokenize("Partial answer text"), fail_after_chunks=3))
+    # llama-server died mid-answer: the HTTP stream ends with a transport error.
+    broken = httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+    fake = install(FakeTurn(tokens=tokenize("Partial answer text"), fail_after_chunks=3, stream_error=broken))
 
     events = stream_persistent()
 
-    assert events == [thinking(1), {"token": "Partial"}, {"token": " answer"}, ERROR]
+    assert events == [thinking(1), {"token": "Partial"}, {"token": " answer"}, UNAVAILABLE]
     assert saved == []
     assert fake.streams[0].closed
 
@@ -656,7 +669,7 @@ def test_stream_save_failure_is_reported(install, monkeypatch):
 
     monkeypatch.setattr(api, "save_exchange", _broken_save)
 
-    assert stream_persistent() == [thinking(1), *tokens("Hi."), ERROR]
+    assert stream_persistent() == [thinking(1), *tokens("Hi."), INTERNAL]
 
 
 # ---------------------------------------------------------------------------
@@ -719,8 +732,13 @@ def test_http_temporary_chat_model_failure(install, http):
 
     response = http.post("/temporary-chat", json={"content": USER})
 
-    assert response.status_code == 502
-    assert response.json() == {"detail": "Local model or agent execution failed."}
+    assert response.status_code == 503
+    message = UNAVAILABLE["message"]
+    assert response.json() == {
+        "detail": message,
+        "error": {"code": "MODEL_UNAVAILABLE", "message": message, "retryable": True},
+    }
+    assert response.headers["retry-after"] == "30"
 
 
 def test_http_temporary_chat_stream(install, http, tool_calls):
@@ -800,16 +818,16 @@ def test_blocking_text_in_tool_round_is_part_of_answer(install, saved, tool_call
 def test_stream_whitespace_only_answer_is_an_error(install, saved):
     install(reply("  "))
 
-    assert stream_persistent() == [thinking(1), {"token": "  "}, ERROR]
+    assert stream_persistent() == [thinking(1), {"token": "  "}, EMPTY]
     assert saved == []
 
 
 def test_blocking_whitespace_only_answer_is_an_error(install, saved):
     install(reply("  "))
 
-    with pytest.raises(HTTPException) as excinfo:
+    with pytest.raises(LLMError) as excinfo:
         api.generate_reply(HISTORY)
-    assert excinfo.value.status_code == 502
+    assert excinfo.value.code is ErrorCode.MODEL_ERROR and excinfo.value.http_status == 502
 
 
 def test_stream_empty_final_round_after_text_is_an_error(install, saved, tool_calls):
@@ -825,7 +843,7 @@ def test_stream_empty_final_round_after_text_is_an_error(install, saved, tool_ca
         checking(1),
         thinking(2),
         {"token": " "},
-        ERROR,
+        EMPTY,
     ]
     assert saved == []
 
@@ -833,9 +851,9 @@ def test_stream_empty_final_round_after_text_is_an_error(install, saved, tool_ca
 def test_blocking_empty_final_round_after_text_is_an_error(install, saved, tool_calls):
     install(tool_turn(call("calculate_area", AREA_ARGS, id="call_a"), text=PREAMBLE), reply(""))
 
-    with pytest.raises(HTTPException) as excinfo:
+    with pytest.raises(LLMError) as excinfo:
         api.generate_reply(HISTORY)
-    assert excinfo.value.status_code == 502
+    assert excinfo.value.code is ErrorCode.MODEL_ERROR and excinfo.value.http_status == 502
 
 
 def chatty_endless_script():

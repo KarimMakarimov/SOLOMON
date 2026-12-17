@@ -20,6 +20,8 @@ Rules:
   once, used in the transcript, for execution and in events;
 * the open model turn is always closed, also when the consumer stops early
   (``GeneratorExit``);
+* each turn holds a model slot (roadmap 4.4); when none is free the loop
+  announces ``ModelWaiting`` and blocks until one is (or ``MODEL_BUSY``);
 * with an ``approvals`` broker, a call that needs approval is announced
   (``ApprovalRequested``), the loop blocks until the broker returns the
   outcome (``ApprovalResolved``) and the outcome is passed to
@@ -39,6 +41,7 @@ from .events import (
     AgentFinished,
     ApprovalRequested,
     ApprovalResolved,
+    ModelWaiting,
     RoundFinished,
     RoundStarted,
     TextDelta,
@@ -98,6 +101,7 @@ def run_agent(
     answer_parts: list[str] = []
     executed_tool_calls = 0
     turn: ModelTurn | None = None
+    reservation: Any | None = None
     pending_ticket: Any | None = None
 
     try:
@@ -107,7 +111,12 @@ def run_agent(
 
             yield RoundStarted(round_number)
             logger.info("Starting agent round %s", round_number)
-            turn = model.open_turn(messages)
+            reservation = model.reserve()
+            if not reservation.ready:
+                yield ModelWaiting(round_number)
+                reservation.wait()
+            turn = model.open_turn(messages, reservation)
+            reservation = None  # the turn owns it now
 
             round_text: list[str] = []
             for piece in turn:
@@ -222,3 +231,5 @@ def run_agent(
                 turn.close()
             except Exception:
                 logger.warning("Could not close model stream")
+        if reservation is not None:
+            reservation.release()

@@ -14,6 +14,7 @@ import 'api_auth.dart';
 import 'approval_dialog.dart';
 import 'documents_api.dart';
 import 'documents_screen.dart';
+import 'model_error.dart';
 
 // ============================================================
 // API CLIENT
@@ -159,7 +160,8 @@ class SolomonApi {
       }
       if (response.statusCode != 200) {
         final body = await response.stream.bytesToString();
-        throw Exception('HTTP ${response.statusCode}: $body');
+        throw ModelError.fromBody(body) ??
+            Exception('HTTP ${response.statusCode}: $body');
       }
 
       final answer = StringBuffer();
@@ -194,9 +196,7 @@ class SolomonApi {
 
         // Handle critical backend errors.
         if (event['type'] == 'error') {
-          throw Exception(
-            event['error']?.toString() ?? 'Unknown backend error.',
-          );
+          throw ModelError.fromEvent(event);
         }
 
         // The model and database operation are complete.
@@ -1170,7 +1170,12 @@ class _SolomonHomeState extends State<SolomonHome> {
         _selectedDocuments = List<DocumentItem>.from(sentDocuments);
         _sending = false;
       });
-      _showError(error);
+      // The message and documents are back in the input; Retry sends them again.
+      if (error is ModelError && error.retryable) {
+        _showError(error, onRetry: _sendMessage);
+      } else {
+        _showError(error);
+      }
     }
   }
 
@@ -1222,13 +1227,23 @@ class _SolomonHomeState extends State<SolomonHome> {
     });
   }
 
-  void _showError(Object error) {
+  void _showError(Object error, {VoidCallback? onRetry}) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('SOLOMON error: $error'),
+        content: Text(
+          error is ModelError ? error.message : 'SOLOMON error: $error',
+        ),
         backgroundColor: Colors.red.shade900,
+        duration: Duration(seconds: onRetry == null ? 4 : 10),
+        action: onRetry == null
+            ? null
+            : SnackBarAction(
+                label: 'Retry',
+                textColor: Colors.white,
+                onPressed: onRetry,
+              ),
       ),
     );
   }

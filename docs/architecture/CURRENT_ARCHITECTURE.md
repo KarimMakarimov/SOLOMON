@@ -108,6 +108,7 @@ Logs (task 4.3, owner decision): service output goes through the manager (pipe +
 |---|---|---|---|
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
+| `llm/` | ~230 | LLM Gateway (task 4.4): model-turn slots (`LLMGateway`) and typed model errors (`LLMError`, `classify`) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables; stdlib only, also used by the Runtime Manager (`runtime/`) | Tested |
 | `security/` | ~1580 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
@@ -142,6 +143,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | `logs/` |
 | `SOLOMON_DB_POOL_MIN_SIZE` / `SOLOMON_DB_POOL_MAX_SIZE` / `SOLOMON_DB_POOL_TIMEOUT_S` | `1` / `10` / `10` s |
+| `SOLOMON_LLM_CONCURRENCY` / `SOLOMON_LLM_QUEUE_TIMEOUT_S` | `1` (1–8) / `120` s |
 
 The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`) stay in `launcher.py` (ADR-001). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
 
@@ -188,7 +190,7 @@ One loop since task 2.3. Status: **Tested** (golden integration tests on a scrip
 | Component | File | Responsibility |
 |---|---|---|
 | `run_agent()` | `agent/loop.py` | The loop: rounds, limits, transcript, tool execution; yields events, raises on failure (`EmptyModelResponse`, client errors) |
-| Events | `agent/events.py` | `RoundStarted`, `TextDelta`, `ToolStarted`, `ToolFinished`, `RoundFinished`, `AgentFinished` |
+| Events | `agent/events.py` | `RoundStarted`, `ModelWaiting`, `TextDelta`, `ToolStarted`, `ToolFinished`, `RoundFinished`, `AgentFinished` |
 | `ChatModel`, `BlockingTurn`, `StreamingTurn` | `agent/model.py` | One model turn with `stream=False` / `stream=True`; reassembles streamed tool-call fragments; `reasoning_content` is never read |
 | `generate_reply()` | `api.py` | Non-streaming adapter: returns `AgentFinished.text`; any failure → HTTP 502 |
 | `stream_model_response()` | `api.py` | SSE adapter: maps events to the SSE contract below, saves the exchange via `save_exchange` before `complete`/`done`, logs client disconnects (`GeneratorExit`), closes the model stream in every case |
@@ -196,14 +198,15 @@ One loop since task 2.3. Status: **Tested** (golden integration tests on a scrip
 Loop rules (identical for both endpoints):
 - The final answer is all assistant text of every round, in order (text written next to tool calls is streamed live and kept).
 - Text of the reserved last round is held back until it is known to be an answer; tool calls there are refused with the round-limit message, appended to the earlier text.
-- An empty (whitespace-only) last round is an error, even after earlier text: SSE sends `error` after the tokens already shown, nothing is saved; the non-streaming endpoint returns 502.
+- An empty (whitespace-only) last round is an error (`MODEL_ERROR`), even after earlier text: SSE sends `error` after the tokens already shown, nothing is saved; the non-streaming endpoint returns 502.
 - A tool call without an id gets `solomon_tool_<round index>_<call index>` once; it is used in the transcript, for `execute_tool_call(call_id=...)` and in SSE events.
 - Before 2.3 the non-streaming loop differed on these four points; the streaming behaviour was kept, with the empty-answer check tightened (approved 2026-12-17).
 
-- SSE event types (contract parsed by `frontend/lib/main.dart`): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`; added in 3.4: `approval_required` (`id`, `call_id`, `name`, `risk`, `reason`, `arguments` preview, `expires_in_s`, `round`) between `tool_start` and `tool_result`, and `approval_result` (`id`, `call_id`, `name`, `status` ∈ approved/denied/expired/cancelled).
+- SSE event types (contract parsed by `frontend/lib/main.dart`): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`; added in 4.4: `waiting_for_model`), `tool_start`, `tool_result`, `error`, `{"done": true}`; added in 3.4: `approval_required` (`id`, `call_id`, `name`, `risk`, `reason`, `arguments` preview, `expires_in_s`, `round`) between `tool_start` and `tool_result`, and `approval_result` (`id`, `call_id`, `name`, `status` ∈ approved/denied/expired/cancelled).
 - Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
 - No token counting or context budgeting.
-- Model errors are returned as a generic HTTP 502 or an SSE `error` event.
+- Model errors are typed (task 4.4, `llm/errors.py`): HTTP `{"detail": message, "error": {"code", "message", "retryable"}}` with the code's status, SSE `{"type": "error", "error": message, "code", "message", "retryable"}` (`error` kept for older clients). Codes: `MODEL_UNAVAILABLE` 503 (connection refused or broken mid-answer, llama-server 503 while loading; `Retry-After: 30`), `MODEL_BUSY` 503 (no slot within the queue timeout; `Retry-After: 10`), `MODEL_TIMEOUT` 504, `CONTEXT_OVERFLOW` 413 (llama-server 400 about the context size; not retryable), `MODEL_ERROR` 502 (other model replies, empty answer), `INTERNAL_ERROR` 500 (not retryable). Messages are fixed texts; the cause goes to the log only.
+- LLM Gateway (task 4.4, owner decisions): one model turn at a time (`SOLOMON_LLM_CONCURRENCY`). The slot is held for one model turn, not for the whole answer, so approval waits and tool execution do not block another chat. A turn that finds no free slot sends `agent_status: waiting_for_model` and waits up to `SOLOMON_LLM_QUEUE_TIMEOUT_S`, then `MODEL_BUSY`. The slot is released on every path (answer, error, client disconnect). The OpenAI client connects with a 5 s timeout (model down is reported at once), reads up to 300 s and does not retry; `GET /health`'s model probe does not take a slot. Verified live with GPT-OSS-20B: two parallel chats ran one after the other (the second showed "waiting"); with llama-server killed and while it reloaded, both endpoints returned `MODEL_UNAVAILABLE` in ~0.03 s.
 
 ### 3.3a Workspace sandbox (`security/workspace.py`)
 
@@ -313,7 +316,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (1012 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
+| pytest (1037 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -358,7 +361,8 @@ Connections: `psycopg_pool.ConnectionPool` while the API runs (task 3.8; 1–10 
 - Backend URL `http://127.0.0.1:8001` hard-coded in two files.
 - Greeting text "Hello, Karim." is hard-coded.
 - Only the Linux platform is configured.
-- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 27/27 passing.
+- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 31/31 passing.
+- Typed errors (task 4.4, `lib/model_error.dart`): SSE `error` events and HTTP error bodies become `ModelError` (code, message, retryable); the snackbar shows the message, and for retryable errors a **Retry** button that sends the restored message again.
 - Every API call except `/health` goes through `ApiAuth.instance.send` (task 3.6).
 
 Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test and the approval dialog; the wiring of approval events in `main.dart` is checked by `flutter analyze` only, not by a GUI run.

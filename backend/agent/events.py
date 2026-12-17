@@ -83,6 +83,13 @@ class ToolFinished:
 
 
 @dataclass(frozen=True)
+class ModelWaiting:
+    """The model is busy with another request; this turn waits for a slot (roadmap 4.4)."""
+
+    round: int
+
+
+@dataclass(frozen=True)
 class RoundFinished:
     """All tool calls of a round ran; the next model turn follows."""
 
@@ -99,6 +106,7 @@ class AgentFinished:
 
 AgentEvent = Union[
     RoundStarted,
+    ModelWaiting,
     TextDelta,
     ToolStarted,
     ApprovalRequested,

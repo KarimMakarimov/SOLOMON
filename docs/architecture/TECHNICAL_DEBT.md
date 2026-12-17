@@ -27,9 +27,9 @@
 | TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | ✅ resolved in 3.7 |
 | TD-11 | No database migrations; unused `memories` table | S2 | DB | ✅ migrations in 3.8; `memories` still unused |
 | TD-12 | Orphaned document files; no delete path | S2 | Documents | ✅ resolved in 3.9 |
-| TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
+| TD-13 | Blocking handlers and no LLM concurrency limit — **LLM limit resolved in 4.4** | S2 | API / Runtime | sync handlers open (5) |
 | TD-14 | Launcher is not a runtime manager | S2 | Runtime | ✅ resolved in 4.2 + 4.3 |
-| TD-15 | Generic error surfacing | S2 | API / UX | 5 |
+| TD-15 | Generic error surfacing — **model errors typed in 4.4** | S2 | API / UX | tool/budget codes (5) |
 | TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
@@ -143,6 +143,8 @@
 - **Impact:** parallel requests compete for one GPU/CPU model and the thread pool; long Excel validation blocks a worker.
 - **Fix:** async model client with a concurrency limit of 1 (configurable), tool execution in bounded worker pool with timeouts.
 
+> **Progress (task 4.4, 2026-12-17):** `llm/` LLM Gateway — one model turn at a time (`SOLOMON_LLM_CONCURRENCY`), slot held per turn, wait up to `SOLOMON_LLM_QUEUE_TIMEOUT_S` (120 s) then `MODEL_BUSY`; tool execution already runs in a bounded pool (2.2). Verified live: two parallel chats were serialised. Open: endpoints stay synchronous (owner decision for 4.4: threads plus a semaphore); a waiting request holds a FastAPI worker thread.
+
 ### TD-14 — Launcher is not a runtime manager (S2)
 - **Verified:** no PostgreSQL check before start, no RAM/VRAM check, no restart policy, no model-identity verification, logs appended forever.
 - **Fix:** Phase 4.
@@ -154,6 +156,8 @@
 ### TD-15 — Generic error surfacing (S2)
 - **Verified:** all model/agent failures map to "Local model or agent execution failed." / "Model generation or agent execution failed."
 - **Fix:** typed error categories (model unavailable, context overflow, tool failure, budget exhausted) in API responses and SSE.
+
+> **Progress (task 4.4, 2026-12-17):** model errors are typed in HTTP and SSE — `MODEL_UNAVAILABLE`, `MODEL_BUSY`, `MODEL_TIMEOUT`, `CONTEXT_OVERFLOW`, `MODEL_ERROR`, `INTERNAL_ERROR` with `{code, message, retryable}`; the app shows a message per code and Retry for retryable ones. Open: `BUDGET_EXHAUSTED` (the round limit still ends with a normal answer) and tool failures, which reach the model as tool results, not the user.
 
 ### TD-16 — Tool-calling temperature 0.7 (S3)
 - **Verified:** `api.py:355`, `api.py:545`.

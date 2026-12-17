@@ -3,12 +3,18 @@
 Both kinds expose the same shape to the agent loop: iterate to receive the
 assistant text in pieces, then read ``tool_calls``; ``close()`` releases the
 underlying HTTP stream. Reasoning (``reasoning_content``) is never read.
+
+With an ``LLMGateway`` (roadmap 4.4) a turn holds a model slot from
+``reserve()`` until ``close()``, and every failure of the model call, also
+in the middle of a stream, is raised as a typed ``LLMError``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Protocol
+
+from llm.errors import classify
 
 
 @dataclass
@@ -125,6 +131,44 @@ class StreamingTurn:
         self._stream.close()
 
 
+class _FreeSlot:
+    """Reservation used without a gateway: always ready, nothing to release."""
+
+    ready = True
+
+    def wait(self) -> None:
+        pass
+
+    def release(self) -> None:
+        pass
+
+
+class _GuardedTurn:
+    """Classifies errors while the turn is read and frees its slot on ``close()``."""
+
+    def __init__(self, turn: ModelTurn, reservation: Any) -> None:
+        self._turn = turn
+        self._reservation = reservation
+
+    @property
+    def tool_calls(self) -> list[ModelToolCall]:
+        return self._turn.tool_calls
+
+    def __iter__(self) -> Iterator[str]:
+        try:
+            yield from self._turn
+        except GeneratorExit:
+            raise
+        except Exception as error:
+            raise classify(error) from error
+
+    def close(self) -> None:
+        try:
+            self._turn.close()
+        finally:
+            self._reservation.release()
+
+
 @dataclass
 class ChatModel:
     """Opens model turns on an OpenAI-compatible client."""
@@ -132,7 +176,21 @@ class ChatModel:
     client: Any
     settings: ModelSettings
     stream: bool = field(default=False)
+    gateway: Any = None  # llm.LLMGateway; None: no concurrency limit
 
-    def open_turn(self, messages: list[dict[str, Any]]) -> ModelTurn:
+    def reserve(self) -> Any:
+        """A model slot for the next turn; ``ready`` False means wait first."""
+
+        return self.gateway.reserve() if self.gateway is not None else _FreeSlot()
+
+    def open_turn(self, messages: list[dict[str, Any]], reservation: Any = None) -> ModelTurn:
+        """Start a turn; it owns ``reservation`` (released on close or failure)."""
+
+        reservation = reservation or _FreeSlot()
         turn_type = StreamingTurn if self.stream else BlockingTurn
-        return turn_type(self.client, self.settings, messages)
+        try:
+            turn = turn_type(self.client, self.settings, messages)
+        except Exception as error:
+            reservation.release()
+            raise classify(error) from error
+        return _GuardedTurn(turn, reservation)

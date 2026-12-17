@@ -35,6 +35,8 @@ read by ``database.py``; they are not part of this module.
 | ``db_pool_min_size`` | ``SOLOMON_DB_POOL_MIN_SIZE`` | ``1`` |
 | ``db_pool_max_size`` | ``SOLOMON_DB_POOL_MAX_SIZE`` | ``10`` (at least the minimum) |
 | ``db_pool_timeout_s`` | ``SOLOMON_DB_POOL_TIMEOUT_S`` | ``10`` (wait for a free connection) |
+| ``llm_concurrency`` | ``SOLOMON_LLM_CONCURRENCY`` | ``1`` (model turns at a time, 1–8; roadmap 4.4) |
+| ``llm_queue_timeout_s`` | ``SOLOMON_LLM_QUEUE_TIMEOUT_S`` | ``120`` (wait for the model, then ``MODEL_BUSY``) |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
 
@@ -99,6 +101,8 @@ class Settings:
     db_pool_min_size: int = 1
     db_pool_max_size: int = 10
     db_pool_timeout_s: int = 10
+    llm_concurrency: int = 1
+    llm_queue_timeout_s: int = 120
     medium_risk_policy: str = "ask"
     high_risk_policy: str = "ask"
     deny_tools: tuple[str, ...] = ()
@@ -261,6 +265,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         db_pool_min_size=db_pool_min_size,
         db_pool_max_size=db_pool_max_size,
         db_pool_timeout_s=read.integer("DB_POOL_TIMEOUT_S", 10, minimum=1, maximum=300),
+        llm_concurrency=read.integer("LLM_CONCURRENCY", 1, minimum=1, maximum=8),
+        llm_queue_timeout_s=read.integer("LLM_QUEUE_TIMEOUT_S", 120, minimum=5, maximum=3600),
         medium_risk_policy=read.choice("MEDIUM_RISK_POLICY", "ask", ("allow", "ask", "deny")),
         high_risk_policy=read.choice("HIGH_RISK_POLICY", "ask", ("ask", "deny")),
         deny_tools=read.names("DENY_TOOLS"),
