@@ -1,0 +1,129 @@
+# SOLOMON — Refactor Roadmap
+
+> Status: proposal, 2026-12-17. Phases follow the master engineering plan in order.
+> Each task is small, isolated, behaviour-preserving unless stated, and has explicit acceptance criteria.
+> References: `CURRENT_ARCHITECTURE.md`, `TECHNICAL_DEBT.md` (TD-xx), `TARGET_ARCHITECTURE.md`.
+
+## Working rules
+
+- One logical change per branch/commit series; no unrelated subsystems in one change.
+- Every task: investigate → design → implement → test → security review → document → commit (with user authorisation) → acceptance.
+- Never change LLM configuration without a recorded benchmark.
+- Never commit, push, delete user data or rename globally without explicit approval.
+- Regression gate for every task: existing smoke tests + all pytest tests pass; `flutter analyze` / `flutter test` pass when the frontend is touched.
+
+---
+
+## Phase 0 — Repository baseline ✅ (done 2026-12-17)
+
+- Git state recorded (clean `main`, `c971d21`).
+- Baseline tests: `tests/smoke_test.py` ✅, `tests/excel_tools_smoke_test.py` ✅, `flutter analyze` (1 info) ✅, `flutter test` 1/1 ✅.
+- Live DB schema and environment recorded in `CURRENT_ARCHITECTURE.md`.
+
+## Phase 1 — Architecture audit ✅ (this document set)
+
+Outstanding: **ADR-001 — canonical model** (user decision; see Phase 4.1).
+
+---
+
+## Phase 2 — Tool system
+
+| Task | Description | Acceptance criteria | Debt |
+|---|---|---|---|
+| **2.1** | **Test & dependency foundation + tool registry extraction.** Pin `backend/requirements.txt` from the current venv; add pytest (dev requirements) with markers `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`. Create `backend/tools/` with `ToolSpec`, `ToolRegistry`, `ToolExecutor`, `ToolResult`; move the 3 calculator tools and wrap the 3 Excel tools; enforce JSON Schema validation (keeping current hand-written checks); per-tool `risk_level`, `permissions`, `timeout_s`; audit log entry per call. `api.py` uses the registry. | All 6 tools pass unit tests (valid, invalid, boundary inputs); existing smoke tests pass; `/health` lists the same 6 tools; OpenAI tool schemas sent to the model are unchanged or only stricter; manual end-to-end `calculate_average` via UI works. | TD-01, TD-02 (partial), TD-06 |
+| 2.2 | Executor timeouts and cancellation: run handlers in a bounded worker pool; timeout returns a typed `TIMEOUT` error. | Test with a deliberately slow fake tool; worker is released. | TD-02 |
+| 2.3 | Unify the agent loop: one event-producing core, streaming and non-streaming adapters. | Both endpoints produce identical final text on a recorded fake-LLM transcript; SSE event contract unchanged for the UI. | TD-03 |
+| 2.4 | Fake LLM test double (scripted tool calls) for deterministic integration tests. | Agent loop integration tests run without llama-server. | TD-06 |
+| 2.5 | Remove obsolete tracked scripts (`main.py`, `install_excel_tools.py`, `test_chart.py`) — **requires approval**. | Nothing imports them; tests pass. | TD-18 |
+
+## Phase 3 — Security foundation
+
+| Task | Description | Acceptance criteria | Debt |
+|---|---|---|---|
+| 3.1 | Settings module (`SOLOMON_*` with `JARVIS_*` aliases); remove hard-coded URLs/ports/paths from backend and Excel tools. | One source of truth; deprecated alias logs a warning; tests for both names. | TD-08 |
+| 3.2 | `Workspace` sandbox service (`workspace/input|output|temporary`), canonical paths, symlink-escape prevention. | Path-traversal test suite (`..`, absolute, symlink, unicode) all rejected. | — |
+| 3.3 | Permission Manager + risk policy (low allow / medium configurable / high ask). | Policy matrix unit-tested; high risk cannot be configured to auto-allow. | TD-02 |
+| 3.4 | Approval gates: persisted approval requests, SSE `approval_required`, `POST /approvals/{id}`, Flutter dialog. | Integration test: high-risk fake tool blocks until approved; denial aborts; timeout aborts. | — |
+| 3.5 | Structured audit log with secret redaction. | Every tool call/decision appears; redaction test with fake secrets. | TD-21 |
+| 3.6 | API session token + `Origin` check. | Requests without token rejected; cross-origin upload test rejected (first verify current exposure, TD-09). | TD-09 |
+| 3.7 | Excel formula function allowlist; deny external references. First write a test proving or disproving `WEBSERVICE` network access. | Forbidden functions rejected with clear error; existing smoke tests pass. | TD-10 |
+| 3.8 | DB migrations baseline (current live schema) + connection pool. | Fresh DB created from migrations equals live schema. | TD-11 |
+| 3.9 | Document storage consistency checker (report-only) and `DELETE /documents/{id}` behind approval. | Orphan from audit reported; delete requires approval and removes DB row + files. | TD-12 |
+| 3.10 | Document engine tests (parsers, upload limits, zip-bomb, path escape). | Coverage of all four formats with generated fixtures. | TD-20 |
+
+## Phase 4 — Runtime manager
+
+| Task | Description | Acceptance criteria | Debt |
+|---|---|---|---|
+| 4.1 | **Model benchmark script** (load time, RSS, VRAM, swap, prompt/gen tok/s, tool-call success on a fixed prompt set) for Qwen3-8B, Qwen3.5-9B, GPT-OSS-20B at several `-ngl`/ctx values. Results recorded; ADR-001 decided with the user. | Reproducible report in `docs/benchmarks/`. | TD-07 |
+| 4.2 | Runtime Manager replacing `launcher.py` logic: config validation, resource checks, PostgreSQL check, model identity check, ordered start, health waits, graceful reverse shutdown. | Startup sequence from the master plan; failure of any step stops cleanly with a diagnostic. | TD-14 |
+| 4.3 | Restart policy with back-off; log rotation; `solomon doctor` diagnostics. | Killing llama-server triggers bounded restart; diagnostics report all components. | TD-14, TD-21 |
+| 4.4 | LLM Gateway with concurrency limit and typed errors. | Parallel requests serialised; model-down returns `MODEL_UNAVAILABLE`. | TD-13, TD-15 |
+| 4.5 | `/system/status` endpoint + Flutter status view. | UI shows component health. | — |
+
+## Phase 5 — Agent orchestrator
+
+| Task | Description | Acceptance criteria | Debt |
+|---|---|---|---|
+| 5.1 | Context Manager: token counting via llama-server `/tokenize`, budget allocation, history truncation. | No request exceeds ctx; overflow returns `CONTEXT_OVERFLOW` instead of 502. | TD-04 |
+| 5.2 | Task state persistence (`task_runs`, `task_steps`, `tool_calls`); persist tool calls/results. | Reloaded conversation retains tool evidence (e.g., `workbook_id`). | TD-05 |
+| 5.3 | Budgets (rounds, tool calls, wall time, tokens) as configuration; partial-result reporting. | Budget exhaustion tests. | — |
+| 5.4 | Planner for multi-step tasks; step verification and bounded retry for `retryable` errors. | Eval scenarios with 3+ steps succeed; no infinite loops. | — |
+| 5.5 | Sampling profiles chosen by evaluation. | Measured tool-call accuracy recorded. | TD-16 |
+| 5.6 | Split `api.py` into routers/modules; split `main.dart` into api/models/screens/widgets. | No behaviour change; tests pass. | TD-17 |
+
+## Phase 6 — Internet intelligence engine
+
+| Task | Description | Acceptance criteria |
+|---|---|---|
+| 6.1 | Information Router (local / documents / internet / tools) with eval set. | Routing accuracy measured on labelled prompts. |
+| 6.2 | Safe fetcher: SSRF guard (private/loopback/link-local, DNS rebinding, redirect re-check), size/time caps. | Security test suite passes. |
+| 6.3 | `SearchProvider` interface + first provider (ADR-004). | Provider swappable via config. |
+| 6.4 | Content extractor, source validator (date, domain), contradiction flagging. | Unit tests on saved HTML fixtures. |
+| 6.5 | Citation manager + cache. | Answers include verifiable citations; cache hit tests. |
+
+## Phase 7 — Memory & knowledge engine
+
+| Task | Description | Acceptance criteria |
+|---|---|---|
+| 7.1 | ADR-003: vector store evaluation (pgvector install on PG17 vs alternative); local embedding model benchmark. | Decision recorded with numbers. |
+| 7.2 | Document chunking with structured source references in DB. | Citations no longer depend on Markdown markers (TD-22). |
+| 7.3 | Hybrid retrieval (full-text + vector). | Retrieval eval (recall@k) beats current keyword scorer. |
+| 7.4 | Preferences and knowledge base with user-confirmed writes; replace unused `memories` table via migration. | No silent memory writes. |
+
+## Phase 8 — Self-improvement engine
+
+| Task | Description | Acceptance criteria |
+|---|---|---|
+| 8.1 | Read-only analysis tool (static analysis, test results, debt register). | Produces proposals without writing files. |
+| 8.2 | Proposal → branch → patch → tests → presentation workflow; source modification is high risk and approval-gated. | Never touches `main`; never runs without approval. |
+
+## Phase 9 — Evaluation & release
+
+- 30–50 evaluation scenarios (tools, documents, Excel, internet, multi-step, refusals/approvals).
+- Unit, integration, regression, security tests; performance benchmarks.
+- Installation guide, user guide, demo, GitHub release.
+
+---
+
+## JARVIS → SOLOMON naming migration plan
+
+Performed as its own approved change set, after Phase 3.1 (settings) exists. Steps:
+
+1. **Environment variables:** introduce `SOLOMON_*`; keep `JARVIS_*` as deprecated aliases with a warning; remove aliases one release later.
+2. **Backend identifiers:** logger names, FastAPI title, `/health` `application` field, system prompt, launcher messages. `/health` field change is announced as API change.
+3. **Excel design system name:** new manifests use "SOLOMON Studio"; reader accepts old manifests unchanged (existing files in `storage/generated/excel` stay valid).
+4. **Flutter:** class names and UI text first; then package name `jarvis_app` → `solomon_app`, binary name and `APPLICATION_ID` (affects build output path and launcher `GUI_APP`; requires rebuild and launcher update in the same change).
+5. **Tests and docs** updated in the same change as each step.
+
+Not renamed: historical commit messages; user data on disk.
+
+---
+
+## Recommended first engineering task
+
+**Phase 2.1 — test & dependency foundation + unified tool registry/executor (behaviour-preserving).**
+
+- **Why first:** every later phase (security, orchestrator, internet engine) depends on a policy-enforcing tool layer, and nothing can be refactored safely without a test framework.
+- **Main risk:** strict JSON Schema validation may reject argument shapes the model currently sends (notably the free-form Excel `spec`). Mitigation: schemas first mirror current behaviour; tighten later with tests.
+- **Verification:** pytest suite green, both smoke tests green, `/health` tool list unchanged, manual UI tool call succeeds.

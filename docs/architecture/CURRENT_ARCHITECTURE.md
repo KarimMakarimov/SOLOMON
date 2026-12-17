@@ -1,0 +1,300 @@
+# SOLOMON — Current Architecture
+
+> Status: audit snapshot, 2026-12-17 (commit `c971d21`, branch `main`).
+> Source: read-only inspection of the repository, the running machine, PostgreSQL and service logs.
+> This document describes what **exists**, not what is planned. See `TARGET_ARCHITECTURE.md` for the plan.
+
+## Status legend
+
+| Label | Meaning |
+|---|---|
+| **Tested** | Implemented and exercised by an automated test that passed during the audit. |
+| **Implemented** | Code exists and is wired in; no automated test covers it. |
+| **Partial** | Some of the described responsibility exists; important parts are missing. |
+| **Not implemented** | No code exists. |
+
+---
+
+## 1. Environment (verified on the machine)
+
+| Item | Value | Notes |
+|---|---|---|
+| CPU | AMD Ryzen 7 7435HS | |
+| RAM / swap | 15 GiB / 4 GiB | |
+| GPU | NVIDIA RTX 4050 Laptop, 6141 MiB VRAM | Driver 580.196.07 |
+| CUDA | 13.0 | |
+| OS | Ubuntu 24.04.5 LTS | |
+| PostgreSQL | 17.12, system service, `127.0.0.1:5432` | Extension `vector` (pgvector) **not available** |
+| llama.cpp | `~/Projects/llama.cpp`, commit `1a7536af0`, Release, `GGML_CUDA=ON`, `GGML_NATIVE=ON` | |
+| Python | 3.12.3 in `backend/.venv` | No `requirements.txt` / `pyproject.toml` |
+| Flutter | 3.50.3 stable (snap) | |
+| LibreOffice | `/usr/bin/soffice`, Python UNO bridge available | Required for Excel recalculation |
+
+### Models on disk (`~/SOLOMON/models/`)
+
+| File | Size | Used by code? |
+|---|---|---|
+| `Qwen3-8B-Q4_K_M.gguf` | 5.0 GB | **Yes** — hard-coded in `launcher.py` |
+| `Qwen3.5-9B-Q4_K_M.gguf` | 5.8 GB | No (historical `logs/qwen35-server.log`) |
+| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | No — no run logs found |
+
+### Baseline discrepancy
+
+The project blueprint (`docs/SOLOMON_Project_Blueprint_RU.pdf`) documents GPT-OSS-20B, port 8081, context 4096, CPU-only.
+The code actually runs:
+
+| Parameter | Blueprint | Code (`launcher.py`, `api.py`) |
+|---|---|---|
+| Model | GPT-OSS-20B MXFP4 | Qwen3-8B Q4_K_M |
+| llama-server port | 8081 | 8080 |
+| Context size | 4096 | 8192 |
+| GPU offload | none (CPU) | `-ngl 28` (28 of 37 layers) |
+
+**Open decision:** which model is canonical. No configuration change will be made without benchmarking.
+
+### Observed performance (log samples, not a benchmark)
+
+| Model | Config | Prompt eval | Generation | Source |
+|---|---|---|---|---|
+| Qwen3-8B Q4_K_M | `-ngl 28`, ctx 8192 | ~1220 tok/s (1323 tokens) | ~19.7 tok/s | `logs/llama-server.log`, 2 samples |
+| Qwen3.5-9B Q4_K_M | unknown | ~390–750 tok/s | ~12.5 tok/s | `logs/qwen35-server.log` |
+
+`llama-ngl24/28/32.log` and `llama-startup.log` in the repository root are **failed** model loads from the obsolete path `~/JARVIS/models/` and contain no performance data.
+
+---
+
+## 2. Process topology
+
+```
+launcher.py (foreground, Python stdlib only)
+ ├── llama-server   127.0.0.1:8080   Qwen3-8B, -ngl 28, -c 8192     cwd ~/Projects/llama.cpp
+ ├── uvicorn api:app 127.0.0.1:8001  FastAPI backend               cwd backend/
+ └── jarvis_app     Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
+
+PostgreSQL 17 — system service, NOT managed by the launcher
+LibreOffice — spawned on demand by the Excel validator (headless, per call)
+```
+
+Startup sequence (`launcher.py`):
+
+1. Check that llama-server binary, model file, venv Python and GUI bundle exist.
+2. Refuse to start if ports 8080 or 8001 are already in use.
+3. Start llama-server; poll `GET /v1/models` until 200 (timeout 180 s).
+4. Start uvicorn; poll `GET /health` until 200 (timeout 30 s). `/health` also checks PostgreSQL.
+5. Start the GUI and block until it exits.
+6. On exit / Ctrl-C / error: SIGTERM each process group (GUI → API → model), SIGKILL after 10 s.
+
+Logs: `logs/<name>.log`, appended, no rotation. Status: **Implemented** (no tests).
+
+Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), restart policy, model-identity check, configuration validation.
+
+---
+
+## 3. Backend (`backend/`)
+
+### 3.1 Module map
+
+| Path | Lines | Responsibility | Status |
+|---|---|---|---|
+| `api.py` | 1137 | FastAPI app, system prompt, calculator tools, tool registry, tool executor, two agent loops, chat endpoints, Excel download endpoint | Implemented |
+| `database.py` | 31 | `get_connection()` — new psycopg connection per call, config from `.env` | Implemented |
+| `init_db.py` | 53 | Creates `conversations`, `messages`, `memories` | Implemented |
+| `init_documents_db.py` | 81 | Creates `documents` | Implemented |
+| `document_engine/` | ~1900 | Upload, parsing, Markdown normalisation, storage, context building | Implemented |
+| `document_agent/excel/` | ~1460 | Workbook generation, design system, validation, model-facing tools | Tested |
+| `main.py` | 172 | **Legacy** terminal chat client (no tools) | Obsolete |
+| `install_excel_tools.py` | 109 | **One-shot** script that patched `api.py` text; already applied | Obsolete |
+| `test_chart.py` | 47 | Manual chart experiment, writes to `/tmp` | Obsolete / scratch |
+| `tests/smoke_test.py` | 76 | Excel engine end-to-end (create → LibreOffice recalc → validate) | Passing |
+| `tests/excel_tools_smoke_test.py` | 74 | Excel model-facing tools end-to-end | Passing |
+
+Configuration (`backend/.env`, git-ignored): `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`.
+Optional environment variables read by code: `JARVIS_MODEL_BASE_URL` (default `http://127.0.0.1:8080/v1`), `JARVIS_MODEL_NAME` (default `local-model`), `JARVIS_DOCUMENT_STORAGE_ROOT`, `JARVIS_MAX_DOCUMENT_BYTES`.
+
+### 3.2 HTTP API
+
+| Method & path | Purpose | Persists | Status |
+|---|---|---|---|
+| `GET /health` | API + DB check, lists tool names and model URL | — | Implemented |
+| `GET /chats` | List conversations | — | Implemented |
+| `POST /chats` | Create conversation | DB | Implemented |
+| `PATCH /chats/{id}` | Rename | DB | Implemented |
+| `DELETE /chats/{id}` | Delete conversation (cascade messages) | DB | Implemented |
+| `GET /chats/{id}/messages` | Message history | — | Implemented |
+| `POST /chats/{id}/messages` | Non-streaming agent reply | DB | Implemented |
+| `POST /chats/{id}/messages/stream` | Streaming agent reply (SSE) | DB | Implemented — used by UI |
+| `POST /temporary-chat` | Non-streaming, history supplied by client | — | Implemented |
+| `POST /temporary-chat/stream` | Streaming, history supplied by client | — | Implemented — used by UI |
+| `POST /documents/upload` | Upload + process document | DB + disk | Implemented |
+| `GET /documents` | List documents (paginated) | — | Implemented |
+| `GET /documents/{id}` | Document metadata | — | Implemented |
+| `GET /documents/{id}/markdown` | Processed Markdown | — | Implemented |
+| `GET /documents/{id}/original` | Original file | — | Implemented |
+| `GET /generated-files/excel/{workbook_id}` | Download generated workbook | — | Implemented |
+
+No authentication, no CORS policy, no rate limiting. The server binds to `127.0.0.1` only. All handlers are synchronous (run in the Starlette thread pool).
+
+### 3.3 Agent loop (`api.py`)
+
+```
+request → load last 20 DB messages (or client-supplied history, max 20)
+        → optional document context (selected document_ids, max 5)
+        → [system prompt] + history; document excerpts appended to the last user message
+        → loop up to 25 rounds (+1 final round):
+              chat.completions(tools=TOOLS, tool_choice="auto", temperature=0.7)
+              no tool_calls → final answer
+              tool_calls    → execute each (global cap 20 per request) → append role=tool messages
+        → save (user, assistant final text) to DB
+```
+
+- Two separate implementations: `generate_reply()` (non-streaming) and `stream_model_response()` (SSE). Status: **Implemented**, no tests.
+- SSE event types: `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`.
+- Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
+- No token counting or context budgeting.
+- Model errors are returned as a generic HTTP 502 or an SSE `error` event.
+
+### 3.4 Tool system
+
+Registry: module-level `TOOLS` (OpenAI function schemas) and `TOOL_FUNCTIONS` (name → callable) in `api.py`, extended at import time with `EXCEL_TOOLS` / `EXCEL_TOOL_FUNCTIONS`.
+
+| Tool | Module | Side effects | Status |
+|---|---|---|---|
+| `calculate_area` | `api.py` | none | Implemented (end-to-end demo reported earlier for `calculate_average`) |
+| `calculate_average` | `api.py` | none | Implemented |
+| `celsius_to_fahrenheit` | `api.py` | none | Implemented |
+| `create_excel_workbook` | `document_agent/excel/tools.py` | writes `storage/generated/excel/<uuid>/` | Tested |
+| `read_excel_workbook` | same | reads generated workbook by opaque ID | Tested |
+| `validate_excel_workbook` | same | spawns LibreOffice, replaces workbook with recalculated copy | Tested |
+
+Executor `execute_tool_call()`:
+
+- allowlist lookup by name; arguments parsed from JSON string or dict;
+- argument validation is **hand-written per tool** (exact-key checks, finite numbers, ranges); the JSON Schema sent to the model is not enforced;
+- `ValueError` / `TypeError` / `JSONDecodeError` → `{"ok": false, "error": "<message>"}`; other exceptions → generic error and stack trace in log;
+- returns a JSON string `{"ok": true, "result": ...}`.
+
+Not present: risk levels, permissions, approval gates, per-tool timeouts, structured audit log, cancellation.
+
+### 3.5 Document engine (`backend/document_engine/`)
+
+```
+POST /documents/upload
+  → sanitize filename, extension allowlist (.pdf .docx .pptx .xlsx)
+  → stream to storage/documents/.tmp (1 MiB chunks, size cap 100 MiB, SHA-256)
+  → duplicate check by SHA-256 → return existing record
+  → process_document():
+        signature check (%PDF- / PK + required OOXML member)
+        OOXML zip-bomb guard (≤10 000 entries, ≤500 MiB uncompressed)
+        copy original → storage/documents/original/<uuid>_<safe_name>
+        parser → ParsedDocument(pages[ParsedPage])
+        build Markdown with <!-- source_page|slide|sheet: N --> markers
+        write markdown/<uuid>.md, metadata/<uuid>.json, assets/<uuid>/
+  → INSERT documents row (cleanup of derived files on DB failure)
+```
+
+| Parser | Library | Notes |
+|---|---|---|
+| PDF | `pymupdf` / `pymupdf4llm` `to_markdown` | Images extracted to PNG; OCR disabled; pages with < 20 chars flagged `needs_ocr` |
+| DOCX | `python-docx` | Paragraphs, headings, tables, images |
+| PPTX | `python-pptx` | Slides, shapes, tables, pictures |
+| XLSX | `openpyxl` | Limits 2000 rows × 50 columns × 100 000 cells per sheet; formulas + cached values |
+
+Context builder (`context/document_context_builder.py`): splits Markdown by source markers, scores sections by keyword frequency (EN + RU stop words), selects within a budget of 14 000 characters total / 5 000 per document, wraps the result in an "untrusted data" banner. No embeddings, no persistent index.
+
+Status: **Implemented**, no automated tests. No delete endpoint. `processing_status` is always written as `completed` (processing is synchronous).
+
+### 3.6 Excel engine (`backend/document_agent/excel/`)
+
+- `excel_engine.py` — `create_workbook_from_spec()` via **xlsxwriter**; limits: 25 sheets, 100 columns, 50 000 rows/sheet, formula ≤ 8192 chars; text beginning with `=` is written as a string (not a formula); charts (column/bar/line/pie/...), validations, conditional formats, freeze panes, autofilter.
+- `design_system.py` — "JARVIS Studio" formatting styles.
+- `validator.py` — copies the workbook to a temp dir, starts a dedicated headless LibreOffice with a throw-away profile, recalculates via UNO (`calculateAll()`, timeout 120 s), checks formula count unchanged, then replaces the original; inspects sheet names, formula count, error cells.
+- `tools.py` — model-facing wrappers; output path chosen by the tool (UUID directory), never by the model; spec size ≤ 750 KB; download URL hard-coded as `http://127.0.0.1:8001/...`.
+
+Status: **Tested** (both smoke tests pass; LibreOffice recalculation produces the expected value 4100).
+
+---
+
+## 4. Database (PostgreSQL, verified live)
+
+No migration framework. Schema created by `init_db.py` and `init_documents_db.py` (`CREATE TABLE IF NOT EXISTS`).
+
+| Table | Rows (audit) | Columns | Used by code |
+|---|---|---|---|
+| `conversations` | 17 | id, title, created_at, updated_at | Yes |
+| `messages` | 58 | id, conversation_id (FK, cascade), role ∈ {system,user,assistant}, content, created_at | Yes |
+| `memories` | 0 | id, category, content, importance 1–5, source_conversation_id, is_active, timestamps | **No** |
+| `documents` | 1 | document_id UUID, filename, file_type, sha256, size, page/unit count, parser_version, processing_status, JSONB metadata/storage/content_units/warnings, error_message, timestamps | Yes |
+
+Observation: `storage/documents/` contains files for **2** document IDs while the table has **1** row — one orphaned set of files.
+
+Every DB call opens a new connection (no pool). Installed extensions: `plpgsql` only.
+
+---
+
+## 5. Frontend (`frontend/`, Flutter Linux desktop)
+
+| File | Lines | Responsibility |
+|---|---|---|
+| `lib/main.dart` | 2275 | API client (`JarvisApi`), models, entire chat UI: sidebar, persistent/temporary chats, SSE parsing, tool-activity feed, Markdown rendering, Excel download, health check |
+| `lib/documents_api.dart` | 236 | Documents REST client |
+| `lib/documents_screen.dart` | 742 | Document library: upload, list, preview Markdown, download original |
+| `test/widget_test.dart` | 17 | Smoke widget test (app starts, key labels present) |
+
+- Package `jarvis_app`, binary `jarvis_app`, application ID `com.example.jarvis_app`.
+- Backend URL `http://127.0.0.1:8001` hard-coded in two files.
+- Greeting text "Hello, Karim." is hard-coded.
+- Only the Linux platform is configured.
+- `flutter analyze`: 1 info-level issue. `flutter test`: 1/1 passing.
+
+Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test.
+
+---
+
+## 6. Security posture (as implemented)
+
+| Area | Present | Missing |
+|---|---|---|
+| Tool execution | Allowlist; no shell/eval/filesystem tools; argument validation; error isolation | Risk levels, permissions, approvals, timeouts, audit log |
+| Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
+| Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
+| Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |
+| SQL | All queries parameterised (psycopg `%s`) | — |
+| Secrets | `.env` git-ignored; not logged; not sent to the model | Secret manager, rotation |
+| API access | Loopback bind | Authentication, CSRF protection, rate limits |
+| Network | No internet tools exist | SSRF guard (needed before Phase 6) |
+
+---
+
+## 7. Capability summary
+
+| Capability | Status |
+|---|---|
+| Local LLM chat via llama.cpp | Implemented |
+| Tool calling (6 tools) | Implemented; Excel tools tested |
+| Streaming UI with tool activity | Implemented |
+| Persistent conversations | Implemented (final text only) |
+| Document upload & Markdown conversion | Implemented |
+| Document-grounded answers (keyword retrieval) | Implemented |
+| Excel create / read / validate with real recalculation | Tested |
+| Process launcher | Implemented |
+| Unified tool registry with risk/permissions | Not implemented |
+| Security manager / approval gates | Not implemented |
+| Runtime manager (health, restart, resources) | Partial (launcher only) |
+| Planner / multi-step orchestrator | Partial (single ReAct-style loop with budgets) |
+| Information router / internet research | Not implemented |
+| Memory & knowledge base / vector search | Not implemented (`memories` table unused) |
+| Self-improvement workflow | Not implemented |
+| Evaluation suite | Not implemented |
+
+## 8. Legacy `JARVIS` naming (inventory, not yet migrated)
+
+~100 occurrences in 20 tracked files, including:
+
+- environment variables `JARVIS_MODEL_BASE_URL`, `JARVIS_MODEL_NAME`, `JARVIS_DOCUMENT_STORAGE_ROOT`, `JARVIS_MAX_DOCUMENT_BYTES`;
+- logger names `jarvis`, `jarvis.documents`; FastAPI title "JARVIS API"; `/health` field `"application": "JARVIS"`;
+- system prompt "You are JARVIS";
+- design system name "JARVIS Studio" (also written into workbook manifests);
+- Flutter package/binary `jarvis_app`, `com.example.jarvis_app`, classes `JarvisApi`, `JarvisApp`, `JarvisHome`;
+- launcher log prefix `[JARVIS]`; widget test assertions on the text "JARVIS".
+
+A migration plan is in `REFACTOR_ROADMAP.md`. No rename has been performed.

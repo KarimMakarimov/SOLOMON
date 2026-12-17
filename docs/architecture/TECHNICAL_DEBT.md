@@ -1,0 +1,160 @@
+# SOLOMON — Technical Debt Register
+
+> Status: audit snapshot, 2026-12-17 (commit `c971d21`).
+> Each item states what was **verified** and what is **suspected** and still needs a test.
+
+## Severity scale
+
+| Severity | Meaning |
+|---|---|
+| **S1 — High** | Blocks roadmap phases, can cause wrong results, data loss or a security exposure. |
+| **S2 — Medium** | Causes fragility, poor diagnosability or makes change expensive. |
+| **S3 — Low** | Hygiene and consistency; fix opportunistically. |
+
+## Summary
+
+| ID | Title | Severity | Area | Roadmap phase |
+|---|---|---|---|---|
+| TD-01 | No unified tool registry / executor | S1 | Tools | 2 |
+| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log | S1 | Tools / Security | 2–3 |
+| TD-03 | Duplicated agent loops | S1 | Agent | 2, 5 |
+| TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
+| TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
+| TD-06 | No dependency manifest and no test framework | S1 | Build / QA | 2 |
+| TD-07 | Model configuration diverges from documentation | S1 | Runtime | 4 |
+| TD-08 | Configuration scattered and hard-coded | S2 | Config | 2–4 |
+| TD-09 | HTTP API has no authentication / CSRF protection | S2 (suspected S1) | Security | 3 |
+| TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | 3 |
+| TD-11 | No database migrations; unused `memories` table | S2 | DB | 3, 7 |
+| TD-12 | Orphaned document files; no delete path | S2 | Documents | 3 |
+| TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
+| TD-14 | Launcher is not a runtime manager | S2 | Runtime | 4 |
+| TD-15 | Generic error surfacing | S2 | API / UX | 5 |
+| TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
+| TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
+| TD-18 | Obsolete scripts and backup files | S3 | Hygiene | 2 |
+| TD-19 | Legacy JARVIS naming | S3 | Naming | migration plan |
+| TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
+| TD-21 | Logs: no rotation, no structure, mixed locations | S3 | Observability | 3–4 |
+| TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
+
+---
+
+## Details
+
+### TD-01 — No unified tool registry / executor (S1)
+- **Where:** `backend/api.py:112-295`; `backend/document_agent/excel/tools.py:253-335`.
+- **Verified:** registry is two mutable module-level structures; Excel tools are attached via `TOOLS.extend(...)` at import time. The JSON Schema sent to the model is not used to validate arguments; each tool has hand-written checks.
+- **Impact:** every new tool repeats validation code; schema and validator can drift; no single place to enforce policy.
+- **Fix:** `backend/tools/` package with `ToolSpec` (name, description, JSON Schema, risk, permissions, timeout, handler), `ToolRegistry`, `ToolExecutor` returning `ToolResult`. Behaviour-preserving migration of the 6 tools.
+
+### TD-02 — No timeouts, risk levels, permissions or audit log for tools (S1)
+- **Where:** `execute_tool_call()` in `backend/api.py:241`.
+- **Verified:** `validate_excel_workbook` can block a worker thread for up to 120 s (LibreOffice) plus parsing; there is no executor-level timeout or cancellation. Tool executions are logged only as `Tool executed: <name>`.
+- **Impact:** impossible to introduce medium/high-risk tools safely; no forensic trail.
+- **Fix:** part of Phase 2 (`risk_level`, `permissions`, `timeout_s`, audit record per call) and Phase 3 (Permission Manager, approval gates).
+
+### TD-03 — Duplicated agent loops (S1)
+- **Where:** `generate_reply()` `api.py:409-485` and `stream_model_response()` `api.py:593-787`.
+- **Verified:** same algorithm implemented twice with differences (e.g., tool-call ID fallback, limit handling, save logic).
+- **Impact:** fixes applied to one path are missed in the other; the non-streaming path is not used by the UI and is untested.
+- **Fix:** one agent core that emits events; streaming and non-streaming endpoints become adapters.
+
+### TD-04 — No context-window budgeting (S1)
+- **Where:** `api.py` history loading (`LIMIT 20`), `MessageRequest.content` max 20 000 chars, document context up to 14 000 chars, plus 6 tool schemas; llama-server `-c 8192`.
+- **Verified (by arithmetic):** worst case far exceeds 8192 tokens.
+- **Suspected:** overflow surfaces as a generic 502 / SSE `error`.
+- **Fix:** token estimation (llama-server `/tokenize` or heuristic), budget allocation (system + tools + documents + history), history truncation/summarisation, explicit user-facing error.
+
+### TD-05 — Tool calls and results not persisted (S2)
+- **Where:** `save_exchange()` `api.py:488`; `messages.role` CHECK excludes `tool`.
+- **Verified:** only user text and final assistant text are stored.
+- **Impact:** after reloading a conversation the model loses `workbook_id`s and evidence; tool activity cannot be audited or replayed.
+- **Fix:** `task_runs` / `tool_calls` tables (Phase 5/7); keep `messages` for display.
+
+### TD-06 — No dependency manifest and no test framework (S1)
+- **Verified:** no `requirements.txt`, `pyproject.toml`, lock file, pytest, or CI. Tests are executable scripts run with `python -m tests.<name>`.
+- **Impact:** environment cannot be reproduced; regressions are not detected.
+- **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
+
+### TD-07 — Model configuration diverges from documentation (S1)
+- **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.
+- **Impact:** decisions are based on wrong assumptions; GPT-OSS-20B on 15 GiB RAM + 6 GiB VRAM is untested and memory-tight.
+- **Fix:** user decision on canonical model; reproducible benchmark script (load time, RSS, VRAM, prompt/gen tok/s, tool-call accuracy) before any change.
+
+### TD-08 — Configuration scattered and hard-coded (S2)
+- **Verified:** ports/URLs/paths hard-coded in `launcher.py`, `api.py` (default model URL), `excel/tools.py` (`http://127.0.0.1:8001` in three places), `frontend/lib/main.dart`, `frontend/lib/documents_api.dart`. Storage roots computed independently in three modules.
+- **Fix:** single typed settings object (Pydantic Settings) + one config file used by launcher and backend; frontend gets base URL from one constant / build-time define.
+
+### TD-09 — HTTP API has no authentication / CSRF protection (S2, suspected S1)
+- **Verified:** no auth, no CORS configuration; bind address `127.0.0.1`.
+- **Suspected (needs test):** a web page open in the user's browser may be able to send cross-origin "simple" requests (e.g., `multipart/form-data` to `POST /documents/upload`). Any local process can call every endpoint, including `DELETE /chats/{id}`.
+- **Fix:** per-session local token generated by the runtime manager and passed to the Flutter app; reject requests without it; strict `Origin` check.
+
+### TD-10 — Formulas recalculated without function allowlist (S2, suspected)
+- **Where:** `excel_engine.py` (`_safe_write_cell`), `validator.py` (`recalculate_with_libreoffice`).
+- **Verified:** any formula string produced by the model is written and then recalculated by LibreOffice.
+- **Suspected (needs test):** functions such as `WEBSERVICE`, `FILTERXML`, external references or `HYPERLINK` could trigger network or file access during headless recalculation.
+- **Fix:** formula function allowlist in the engine; deny external references; run LibreOffice with network disabled if feasible.
+
+### TD-11 — No migrations; unused `memories` table (S2)
+- **Verified:** schema created by two ad-hoc scripts; `memories` has 0 rows and no code references.
+- **Fix:** adopt a migration tool (e.g., Alembic with raw SQL, or numbered SQL files with a version table); baseline migration = current live schema.
+
+### TD-12 — Orphaned document files; no delete path (S2)
+- **Verified:** 2 document directories on disk vs 1 DB row. There is no `DELETE /documents/{id}`.
+- **Impact:** storage leaks; no user control over data.
+- **Fix:** consistency checker (report-only first), delete endpoint behind approval (high risk), transactional write order.
+
+### TD-13 — Blocking handlers and no LLM concurrency limit (S2)
+- **Verified:** all endpoints are sync; OpenAI client timeout 300 s; no semaphore around model calls.
+- **Impact:** parallel requests compete for one GPU/CPU model and the thread pool; long Excel validation blocks a worker.
+- **Fix:** async model client with a concurrency limit of 1 (configurable), tool execution in bounded worker pool with timeouts.
+
+### TD-14 — Launcher is not a runtime manager (S2)
+- **Verified:** no PostgreSQL check before start, no RAM/VRAM check, no restart policy, no model-identity verification, logs appended forever.
+- **Fix:** Phase 4.
+
+### TD-15 — Generic error surfacing (S2)
+- **Verified:** all model/agent failures map to "Local model or agent execution failed." / "Model generation or agent execution failed."
+- **Fix:** typed error categories (model unavailable, context overflow, tool failure, budget exhausted) in API responses and SSE.
+
+### TD-16 — Tool-calling temperature 0.7 (S3)
+- **Verified:** `api.py:355`, `api.py:545`.
+- **Fix:** separate sampling profiles for tool selection and final answer; decide by evaluation, not assumption.
+
+### TD-17 — Monolithic `api.py` (1137 lines) and `main.dart` (2275 lines) (S2)
+- **Fix:** backend split into `app/` (routers), `agent/`, `tools/`, `llm/`, `storage/`; frontend split into `api/`, `models/`, `screens/`, `widgets/`. Done incrementally, never as a big-bang rewrite.
+
+### TD-18 — Obsolete scripts and backup files (S3)
+- **Verified:** tracked: `backend/main.py` (legacy CLI), `backend/install_excel_tools.py` (one-shot patcher, would now exit), `backend/test_chart.py`. Untracked/ignored: 9 `api.py.*` backups, 4 `main.dart.*` backups, `main.py.save`, root-level `llama-*.log`, `test-result.txt`, `logs/*.pid`.
+- **Fix:** remove tracked obsolete files in a dedicated commit after approval; user decides on deleting ignored backups (they are recoverable only from disk).
+
+### TD-19 — Legacy JARVIS naming (S3)
+- **Verified:** ~100 occurrences in 20 tracked files (see `CURRENT_ARCHITECTURE.md` §8).
+- **Fix:** staged migration with backward-compatible environment variable aliases (see `REFACTOR_ROADMAP.md`).
+
+### TD-20 — Document engine has no automated tests (S2)
+- **Fix:** fixture documents (small PDF/DOCX/PPTX/XLSX generated in tests), parser unit tests, path-escape and zip-bomb tests, context-builder tests.
+
+### TD-21 — Logs: no rotation, no structure, mixed locations (S3)
+- **Verified:** `logs/` plus root-level `*.log`; plain-text logging; append-only files.
+- **Fix:** structured JSON logs, rotation, separate audit log with redaction.
+
+### TD-22 — Source-marker spoofing in document Markdown (S3)
+- **Where:** `SOURCE_MARKER` regex in `document_context_builder.py`.
+- **Suspected:** a document containing the literal text `<!-- source_page: 99 -->` could produce misleading citations.
+- **Fix:** store section boundaries as structured data (content units / chunks in DB) instead of parsing markers from Markdown — naturally solved in Phase 7.
+
+---
+
+## Strengths to preserve
+
+- Tool allowlist with no shell/eval/filesystem tools.
+- Opaque UUID addressing of generated files; model never supplies paths.
+- Path-escape checks on all storage reads.
+- Upload streaming with size cap, signature checks and zip-bomb limits.
+- Parameterised SQL everywhere.
+- Real formula recalculation and validation before claiming Excel success.
+- Explicit "untrusted document" framing in prompts.
+- Agent budgets (25 rounds / 20 tool calls).
