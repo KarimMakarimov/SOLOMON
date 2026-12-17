@@ -12,6 +12,7 @@ import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
 
 from .design_system import build_formats, resolve_format
+from .formula_policy import FormulaPolicyError, check_formula
 
 MAX_SHEETS = 25
 MAX_COLUMNS = 100
@@ -86,6 +87,12 @@ def _safe_write_cell(
         if len(formula) > 8192:
             raise ValueError("Excel formula exceeds the 8,192-character limit.")
 
+        # Functions and references are allowlisted (roadmap 3.7, TD-10).
+        check_formula(
+            formula,
+            f"{worksheet.get_name()}!{xl_col_to_name(col_index)}{row_index + 1}",
+        )
+
         cached_value = cell_spec.get("cached_value", 0)
         worksheet.write_formula(
             row_index,
@@ -154,6 +161,17 @@ def _normalize_chart_type(requested_type: str) -> tuple[str, str | None]:
     return aliases[chart_type]
 
 
+def _plain_chart_text(value: Any, what: str) -> str:
+    """Chart titles and series names are text; xlsxwriter would treat '=...' as a formula."""
+
+    text = str(value)
+    if text.lstrip().startswith("="):
+        raise FormulaPolicyError(
+            f"Chart {what} {text[:100]!r} must be plain text; formulas are not allowed there."
+        )
+    return text
+
+
 def _write_chart(
     workbook: Any,
     worksheet: Any,
@@ -171,7 +189,7 @@ def _write_chart(
     chart = workbook.add_chart(chart_options)
 
     chart.set_title({
-        "name": str(chart_spec.get("title", "Chart"))
+        "name": _plain_chart_text(chart_spec.get("title", "Chart"), "title")
     })
 
     chart.set_style(10)
@@ -213,7 +231,9 @@ def _write_chart(
             raise ValueError("Invalid chart series cell range.")
 
         series_options: dict[str, Any] = {
-            "name": str(series.get("name", f"Series {column + 1}")),
+            "name": _plain_chart_text(
+                series.get("name", f"Series {column + 1}"), "series name"
+            ),
             "values": [
                 sheet_name,
                 first_row,

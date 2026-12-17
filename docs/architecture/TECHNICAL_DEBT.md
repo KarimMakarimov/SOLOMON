@@ -24,7 +24,7 @@
 | TD-07 | Model configuration diverges from documentation — **resolved** (ADR-001) | S1 | Runtime | 4 |
 | TD-08 | Configuration scattered and hard-coded — **backend and launcher resolved in 3.1** (Flutter base URL pending) | S2 | Config | 2–4 |
 | TD-09 | HTTP API has no authentication / CSRF protection — **resolved in 3.6** | S2 (suspected S1) | Security | 3 |
-| TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | 3 |
+| TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | ✅ resolved in 3.7 |
 | TD-11 | No database migrations; unused `memories` table | S2 | DB | 3, 7 |
 | TD-12 | Orphaned document files; no delete path | S2 | Documents | 3 |
 | TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
@@ -122,6 +122,8 @@
 - **Verified:** any formula string produced by the model is written and then recalculated by LibreOffice.
 - **Suspected (needs test):** functions such as `WEBSERVICE`, `FILTERXML`, external references or `HYPERLINK` could trigger network or file access during headless recalculation.
 - **Fix:** formula function allowlist in the engine; deny external references; run LibreOffice with network disabled if feasible.
+
+> **Resolution (task 3.7, 2026-12-17):** probe first, against a local HTTP server that logs requests. LibreOffice 24.2 headless recalculation made **no** request for `WEBSERVICE`, `_xlfn.WEBSERVICE`, `FILTERXML(WEBSERVICE())`, `[url]Sheet!A1`, `'http://…'#$Sheet1.A1`, `'file://…'#…` or `DDE` (results `#NAME?`/`#N/A`/`#VALUE!`), not even with link updates forced on in the profile. `INFO("osversion")` was evaluated. The protection belongs to LibreOffice and its version, and the formula stays in the file the user opens in Excel, so two layers were added. (1) `document_agent/excel/formula_policy.py`: explicit allowlist of ~200 functions (math, statistics, logical, value information, text, date, lookup in this workbook, financial; owner decision: allowlist, not a denylist). Unknown functions are rejected. `WEBSERVICE`, `FILTERXML`, `ENCODEURL`, `IMAGE`, `STOCKHISTORY`, `RTD`, `DDE`, `CALL`, `REGISTER.ID`, `HYPERLINK`, `INDIRECT`, `INFO` and `CELL` are rejected with a reason (owner decision: the borderline `HYPERLINK`, `INDIRECT`, `INFO`/`CELL` stay denied). Also rejected: external, table and URL/UNC references, and anything the openpyxl tokenizer cannot parse (LibreOffice-only syntax). It is enforced in the engine before writing (error names the cell), for chart titles and series names (xlsxwriter treats `=…` there as a formula), in `validate_workbook` (`Formula not allowed: …`), and in `recalculate_with_libreoffice`, which refuses before starting LibreOffice. (2) LibreOffice runs under `unshare --user --map-current-user --net`, in an empty network namespace with the same uid, so the UNO pipe still matches. Without user namespaces it runs as before and the run is logged and audited (`excel_recalc_without_network_isolation`; owner decision). Results report `network_isolated`.
 
 ### TD-11 — No migrations; unused `memories` table (S2)
 - **Verified:** schema created by two ad-hoc scripts; `memories` has 0 rows and no code references.

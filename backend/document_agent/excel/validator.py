@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import functools
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +16,47 @@ import uuid
 from openpyxl import load_workbook
 
 from .formula_checks import analyse_formulas
+from .formula_policy import workbook_formula_problems
+from security import audit
+
+logger = logging.getLogger("solomon.excel")
+
+UNSHARE_ARGS = ("--user", "--map-current-user", "--net")
+
+
+def _formula_text(value: Any) -> str | None:
+    """Formula text of an openpyxl cell value (plain or array formula), else None."""
+
+    if isinstance(value, str):
+        return value if value.startswith("=") else None
+    text = getattr(value, "text", None)  # openpyxl ArrayFormula
+    return text if isinstance(text, str) else None
+
+
+@functools.lru_cache(maxsize=1)
+def network_isolation_prefix() -> tuple[str, ...]:
+    """Command prefix that runs a program without network access, or ``()``.
+
+    ``unshare --user --map-current-user --net`` gives LibreOffice an empty
+    network namespace (no interfaces but a down loopback) while keeping the
+    user id, so the UNO pipe in /tmp still matches. Needs unprivileged user
+    namespaces; when they are unavailable the result is empty and
+    recalculation runs with network access (logged and audited).
+    """
+
+    unshare = shutil.which("unshare")
+    if not unshare:
+        return ()
+    try:
+        probe = subprocess.run(
+            [unshare, *UNSHARE_ARGS, "true"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    return (unshare, *UNSHARE_ARGS, "--") if probe.returncode == 0 else ()
 
 ERROR_TOKENS = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!")
 
@@ -64,16 +107,33 @@ def recalculate_with_libreoffice(path: str | Path, timeout_seconds: int = 120) -
 
     try:
         source_wb = load_workbook(target, data_only=False, read_only=True)
-        source_formula_count = sum(
-            1
+        source_formulas = [
+            (f"{ws.title}!{cell.coordinate}", text)
             for ws in source_wb.worksheets
             for row in ws.iter_rows()
             for cell in row
-            if isinstance(cell.value, str) and cell.value.startswith("=")
-        )
+            if hasattr(cell, "coordinate")
+            for text in [_formula_text(cell.value)]
+            if text is not None
+        ]
         source_wb.close()
     except Exception as exc:
         return {"status": "failed", "message": f"Original workbook could not be inspected: {exc}"}
+    source_formula_count = len(source_formulas)
+
+    # Never let LibreOffice evaluate a formula outside the allowlist (3.7).
+    disallowed = workbook_formula_problems(source_formulas)
+    if disallowed:
+        return {
+            "status": "failed",
+            "message": "Workbook contains formulas that are not allowed; it was not recalculated.",
+            "disallowed_formulas": disallowed,
+        }
+
+    isolation = network_isolation_prefix()
+    if not isolation:
+        logger.warning("Recalculating %s with network access: unshare is unavailable.", target.name)
+        audit.record("excel_recalc_without_network_isolation", file=target.name)
 
     uno_client = '''import sys
 import time
@@ -129,6 +189,7 @@ print("RECALCULATED")
         script_path.write_text(uno_client, encoding="utf-8")
         pipe_name = f"solomon_{uuid.uuid4().hex}"
         command = [
+            *isolation,
             executable,
             "--headless",
             "--nologo",
@@ -215,6 +276,7 @@ print("RECALCULATED")
     return {
         "status": "recalculated",
         "path": str(target),
+        "network_isolated": bool(isolation),
         "formula_count": source_formula_count,
         "engine": "LibreOffice Calc via UNO",
         "message": "Formulas were explicitly recalculated and the updated workbook replaced the original.",
@@ -279,6 +341,7 @@ def validate_workbook(
     formula_count = 0
     nonempty_cells = 0
     error_cells: list[str] = []
+    formulas: list[tuple[str, str]] = []
     for worksheet in workbook.worksheets:
         if worksheet.max_row < 1 or worksheet.max_column < 1:
             warnings.append(f"Worksheet {worksheet.title!r} appears empty.")
@@ -289,6 +352,9 @@ def validate_workbook(
                 if value is None:
                     continue
                 nonempty_cells += 1
+                formula_text = _formula_text(value)
+                if formula_text is not None:
+                    formulas.append((f"{worksheet.title}!{cell.coordinate}", formula_text))
                 is_formula = isinstance(value, str) and value.startswith("=")
                 if is_formula:
                     formula_count += 1
@@ -301,6 +367,9 @@ def validate_workbook(
                 elif isinstance(value, str) and value in ERROR_TOKENS:
                     error_cells.append(f"{worksheet.title}!{cell.coordinate} contains {value}")
 
+    errors.extend(
+        f"Formula not allowed: {problem}" for problem in workbook_formula_problems(formulas)
+    )
     formula_analysis = analyse_formulas(workbook, values_workbook, layouts)
     errors.extend(f"Formula check: {issue}" for issue in formula_analysis["issues"])
     warnings.extend(f"Formula placement: {item}" for item in formula_analysis["warnings"])

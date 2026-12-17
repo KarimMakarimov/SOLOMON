@@ -308,6 +308,11 @@ EXCEL_TOOLS = [
                 "totals={\"label\": \"Total\", \"columns\": {\"<header>\": \"sum\"}} "
                 "(sum, average, min, max, count): the tool then writes correct formulas itself. "
                 "If you write formulas by hand, reference rows using sheet_layouts from the result. "
+                "FORMULAS may use common math, statistics, logical, text, date, lookup (VLOOKUP, "
+                "INDEX/MATCH, XLOOKUP) and financial functions and refer only to cells in this "
+                "workbook; functions that reach the network, files or the system (WEBSERVICE, "
+                "HYPERLINK, INDIRECT, INFO, CELL, ...) and references to other workbooks are "
+                "rejected. Chart titles and series names are plain text. "
                 "The tool chooses the storage path; do not supply a path. After creation, validate the workbook."
             ),
             "parameters": {
