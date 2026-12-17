@@ -38,6 +38,31 @@ class ToolStarted:
 
 
 @dataclass(frozen=True)
+class ApprovalRequested:
+    """The call needs the user's approval; the loop waits after this event."""
+
+    approval_id: str
+    call_id: str
+    name: str
+    risk_level: str
+    reason: str
+    arguments_preview: str
+    expires_in_s: int
+    round: int
+
+
+@dataclass(frozen=True)
+class ApprovalResolved:
+    """The approval wait ended: approved, denied, expired or cancelled."""
+
+    approval_id: str
+    call_id: str
+    name: str
+    status: str
+    round: int
+
+
+@dataclass(frozen=True)
 class ToolFinished:
     """A tool call finished. ``content`` is the JSON string sent to the model:
     ``{"ok": true, "result": ...}`` or ``{"ok": false, "error": "..."}``."""
@@ -73,5 +98,12 @@ class AgentFinished:
 
 
 AgentEvent = Union[
-    RoundStarted, TextDelta, ToolStarted, ToolFinished, RoundFinished, AgentFinished
+    RoundStarted,
+    TextDelta,
+    ToolStarted,
+    ApprovalRequested,
+    ApprovalResolved,
+    ToolFinished,
+    RoundFinished,
+    AgentFinished,
 ]

@@ -136,7 +136,7 @@ def test_medium_risk_tool_asks_by_default():
     result = _executor(_spec(risk_level=RiskLevel.MEDIUM)).execute("echo", {"text": "x"})
     assert result.error.code == ToolErrorCode.APPROVAL_REQUIRED
     assert result.error.message == (
-        "Tool 'echo' is medium-risk and requires explicit user approval, which is not available yet."
+        "Tool 'echo' is medium-risk and requires explicit user approval, which is only available in the streaming chat."
     )
 
 
@@ -176,7 +176,7 @@ def test_tool_rule_asks_with_neutral_message():
     result = executor.execute("echo", {"text": "x"})
 
     assert result.error.code == ToolErrorCode.APPROVAL_REQUIRED
-    assert result.error.message == "Tool 'echo' requires explicit user approval, which is not available yet."
+    assert result.error.message == "Tool 'echo' requires explicit user approval, which is only available in the streaming chat."
 
 
 def test_unknown_rule_targets_are_logged(caplog):
@@ -207,6 +207,8 @@ def test_audit_record_contains_metadata_but_not_values(caplog):
         "permissions": ["test.permission"],
         "policy": "allow",
         "policy_rule": "risk:low",
+        "approval_id": None,
+        "approval_status": None,
         "argument_keys": ["text"],
         "ok": True,
         "error_code": None,

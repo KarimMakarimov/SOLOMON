@@ -4,7 +4,7 @@ Every tool the agent can call is a ``ToolSpec`` registered in a
 ``ToolRegistry`` and executed only through ``ToolExecutor``.
 """
 
-from .executor import ToolExecutor
+from .executor import Evaluation, ToolExecutor
 from .registry import ToolRegistry
 from .spec import RiskLevel, ToolError, ToolErrorCode, ToolResult, ToolSpec
 
@@ -22,6 +22,7 @@ def build_default_registry() -> ToolRegistry:
 
 
 __all__ = [
+    "Evaluation",
     "RiskLevel",
     "ToolError",
     "ToolErrorCode",

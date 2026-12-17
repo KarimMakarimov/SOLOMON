@@ -243,3 +243,12 @@ def test_launcher_loads_settings_with_the_system_python(tmp_path):
         "log_dir": str(tmp_path / "logs"),
         "child_port": "9001",
     }
+
+
+def test_approval_timeout_default_and_bounds():
+    assert load_settings({}).approval_timeout_s == 120
+    assert load_settings({"SOLOMON_APPROVAL_TIMEOUT_S": "30"}).approval_timeout_s == 30
+    for bad in ("4", "3601", "abc", "-1"):
+        with pytest.raises(SettingsError):
+            load_settings({"SOLOMON_APPROVAL_TIMEOUT_S": bad})
+    assert load_settings({}).to_environment()["SOLOMON_APPROVAL_TIMEOUT_S"] == "120"

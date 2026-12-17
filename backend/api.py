@@ -4,7 +4,7 @@ from collections.abc import Generator
 from contextlib import closing
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from openai import OpenAI
 from pydantic import BaseModel, Field
@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 from agent import (
     AgentEvent,
     AgentFinished,
+    ApprovalRequested,
+    ApprovalResolved,
     ChatModel,
     ModelSettings,
     RoundFinished,
@@ -30,7 +32,8 @@ from document_engine.context.document_context_builder import (
 )
 from document_engine.documents_router import router as documents_router
 from document_agent.excel.tools import resolve_excel_workbook
-from security.permissions import PermissionManager
+from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
+from security.permissions import Decision, PermissionManager
 from tools import ToolExecutor, build_default_registry
 
 
@@ -120,6 +123,10 @@ SYSTEM_MESSAGE = {
 TOOL_REGISTRY = build_default_registry()
 TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY, permissions=PermissionManager.from_settings())
 
+# Pending approval requests are stored in PostgreSQL (table ``approvals``,
+# created by init_approvals_db.py); waiting happens in this process.
+APPROVAL_GATE = ApprovalGate(PostgresApprovalStore(), timeout_s=SETTINGS.approval_timeout_s)
+
 # OpenAI-compatible tool declarations sent to the model.
 TOOLS = TOOL_REGISTRY.openai_schemas()
 
@@ -127,6 +134,7 @@ TOOLS = TOOL_REGISTRY.openai_schemas()
 def execute_tool_call(
     tool_call: dict[str, Any],
     call_id: str | None = None,
+    approval: Any = None,
 ) -> str:
     """Execute one registered tool and return a JSON string for the model.
 
@@ -155,8 +163,47 @@ def execute_tool_call(
         name,
         raw_arguments,
         call_id=call_id or tool_call.get("id") or None,
+        approval=approval,
     )
     return result.to_model_json()
+
+
+class _StreamApprovals:
+    """Approval broker for one streaming request (see ``agent.ApprovalBroker``).
+
+    Asks only for calls the permission policy marks ``ask``. If a request
+    cannot be stored (e.g. the database is down) no approval is requested and
+    the executor refuses the call with APPROVAL_REQUIRED.
+    """
+
+    def __init__(self, gate: ApprovalGate, conversation_id: int | None) -> None:
+        self._gate = gate
+        self._conversation_id = conversation_id
+        self.timeout_s = gate.timeout_s
+
+    def request(self, tool_call: dict[str, Any], call_id: str):
+        function = tool_call.get("function") or {}
+        evaluation = TOOL_EXECUTOR.evaluate(function.get("name"), function.get("arguments"))
+        if evaluation is None or evaluation.policy.decision is not Decision.ASK:
+            return None
+        try:
+            return self._gate.open(
+                call_id=call_id,
+                tool=evaluation.spec.name,
+                risk_level=evaluation.spec.risk_level.value,
+                policy_rule=evaluation.policy.rule,
+                arguments=evaluation.arguments,
+                conversation_id=self._conversation_id,
+            )
+        except Exception:
+            logger.exception("Could not create an approval request for %s", evaluation.spec.name)
+            return None
+
+    def wait(self, ticket):
+        return self._gate.wait(ticket)
+
+    def cancel(self, ticket) -> None:
+        self._gate.cancel(ticket)
 
 
 # ============================================================
@@ -177,6 +224,10 @@ class HistoryMessage(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
 
 
+class ApprovalDecisionRequest(BaseModel):
+    decision: Literal["approve", "deny"]
+
+
 class TemporaryChatRequest(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
@@ -191,6 +242,7 @@ def _agent_events(
     messages: list[dict[str, Any]],
     *,
     stream: bool,
+    approvals: _StreamApprovals | None = None,
 ) -> Generator[AgentEvent, None, None]:
     """Start the shared agent loop on the module's model client and tools.
 
@@ -208,6 +260,7 @@ def _agent_events(
         execute_tool=execute_tool_call,
         max_rounds=MAX_AGENT_ROUNDS,
         max_tool_calls=MAX_TOOL_CALLS,
+        approvals=approvals,
     )
 
 
@@ -341,6 +394,9 @@ def make_sse_event(data: dict[str, Any]) -> str:
 #   {"token": "..."}
 #   {"type": "tool_start", "id", "name", "arguments", "round"}
 #   {"type": "tool_result", "id", "name", "ok", "result", "error", "round"}
+#   {"type": "approval_required", "id", "call_id", "name", "risk", "reason",
+#    "arguments", "expires_in_s", "round"}          (added in task 3.4)
+#   {"type": "approval_result", "id", "call_id", "name", "status", "round"}
 #   {"type": "error", "error": "..."}
 #   {"done": true}
 
@@ -373,6 +429,27 @@ def _sse_payload(event: AgentEvent) -> dict[str, Any]:
             "arguments": _safe_event_arguments(event.arguments),
             "round": event.round,
         }
+    if isinstance(event, ApprovalRequested):
+        return {
+            "type": "approval_required",
+            "id": event.approval_id,
+            "call_id": event.call_id,
+            "name": event.name,
+            "risk": event.risk_level,
+            "reason": event.reason,
+            "arguments": event.arguments_preview,
+            "expires_in_s": event.expires_in_s,
+            "round": event.round,
+        }
+    if isinstance(event, ApprovalResolved):
+        return {
+            "type": "approval_result",
+            "id": event.approval_id,
+            "call_id": event.call_id,
+            "name": event.name,
+            "status": event.status,
+            "round": event.round,
+        }
     if isinstance(event, ToolFinished):
         result_payload = event.payload()
         return {
@@ -403,7 +480,11 @@ def stream_model_response(
     """Stream assistant text and structured agent/tool activity events."""
 
     messages = _prepare_agent_messages(history, document_context)
-    events = _agent_events(messages, stream=True)
+    events = _agent_events(
+        messages,
+        stream=True,
+        approvals=_StreamApprovals(APPROVAL_GATE, conversation_id),
+    )
 
     try:
         for event in events:
@@ -439,6 +520,27 @@ def stream_model_response(
     finally:
         # Closes the open model stream, also when the client disconnected.
         events.close()
+
+
+# ============================================================
+# APPROVALS
+# ============================================================
+
+@app.post("/approvals/{approval_id}")
+def decide_approval(approval_id: str, body: ApprovalDecisionRequest, request: Request):
+    """Approve or deny a pending tool call (shown to the user via SSE)."""
+
+    # Browsers always send Origin; the desktop app does not. Until the API
+    # token of task 3.6 exists this keeps web pages from approving actions.
+    if request.headers.get("origin") is not None:
+        raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed.")
+
+    try:
+        decided = APPROVAL_GATE.decide(approval_id, approve=body.decision == "approve")
+    except DecisionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    return {"id": decided.id, "tool": decided.tool, "status": decided.status.value}
 
 
 # ============================================================

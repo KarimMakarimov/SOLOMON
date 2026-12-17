@@ -102,13 +102,14 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
-| `security/` | ~600 | `Workspace` filesystem sandbox (3.2, not yet used by a tool) and `PermissionManager` tool policy (3.3, used by `ToolExecutor`) | Tested |
+| `security/` | ~930 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3, used by `ToolExecutor`) and `ApprovalGate` (3.4, used by the streaming chat) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
 | `database.py` | 31 | `get_connection()` — new psycopg connection per call, config from `.env` | Implemented |
 | `init_db.py` | 53 | Creates `conversations`, `messages`, `memories` | Implemented |
 | `init_documents_db.py` | 81 | Creates `documents` | Implemented |
+| `init_approvals_db.py` | 45 | Creates `approvals` (task 3.4) | Implemented |
 | `document_engine/` | ~1900 | Upload, parsing, Markdown normalisation, storage, context building | Implemented |
 | `document_agent/excel/` | ~1460 | Workbook generation, design system, validation, model-facing tools | Tested |
 | `tests/smoke_test.py` | 76 | Excel engine end-to-end (create → LibreOffice recalc → validate) | Passing |
@@ -130,6 +131,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_WORKSPACE_ROOT` | — | `workspace/` (git-ignored; created on first use) |
 | `SOLOMON_MEDIUM_RISK_POLICY` / `SOLOMON_HIGH_RISK_POLICY` | — | `ask` / `ask` (high: `ask` or `deny` only) |
 | `SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`, `SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS` | — | empty (comma-separated names) |
+| `SOLOMON_APPROVAL_TIMEOUT_S` | — | `120` (5–3600) |
 | `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | — | `logs/` |
 
@@ -149,6 +151,7 @@ If both names are set, the `SOLOMON_` value wins (a warning is logged when they 
 | `POST /chats/{id}/messages/stream` | Streaming agent reply (SSE) | DB | Implemented — used by UI |
 | `POST /temporary-chat` | Non-streaming, history supplied by client | — | Implemented |
 | `POST /temporary-chat/stream` | Streaming, history supplied by client | — | Implemented — used by UI |
+| `POST /approvals/{id}` | Approve or deny a pending tool call: body `{"decision": "approve"|"deny"}`; 404 unknown, 409 no longer waiting, 403 if an `Origin` header is present (browsers; until the API token of 3.6) | DB | Implemented — used by UI |
 | `POST /documents/upload` | Upload + process document | DB + disk | Implemented |
 | `GET /documents` | List documents (paginated) | — | Implemented |
 | `GET /documents/{id}` | Document metadata | — | Implemented |
@@ -188,7 +191,7 @@ Loop rules (identical for both endpoints):
 - A tool call without an id gets `jarvis_tool_<round index>_<call index>` once; it is used in the transcript, for `execute_tool_call(call_id=...)` and in SSE events.
 - Before 2.3 the non-streaming loop differed on these four points; the streaming behaviour was kept, with the empty-answer check tightened (approved 2026-12-17).
 
-- SSE event types (contract parsed by `frontend/lib/main.dart`, unchanged): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`.
+- SSE event types (contract parsed by `frontend/lib/main.dart`): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`; added in 3.4: `approval_required` (`id`, `call_id`, `name`, `risk`, `reason`, `arguments` preview, `expires_in_s`, `round`) between `tool_start` and `tool_result`, and `approval_result` (`id`, `call_id`, `name`, `status` ∈ approved/denied/expired/cancelled).
 - Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
 - No token counting or context budgeting.
 - Model errors are returned as a generic HTTP 502 or an SSE `error` event.
@@ -230,7 +233,9 @@ Behaviour:
 - `api.TOOLS` (sent to the model) is generated from the registry. Compared with the pre-2.1 declarations, the only change is `additionalProperties: false` on the three calculator schemas (stricter; handlers already rejected extra keys). Excel declarations are byte-identical.
 - `api.execute_tool_call(tool_call, call_id=None)` remains the single entry point for the agent loop and returns the unchanged model payload `{"ok": true, "result": ...}` / `{"ok": false, "error": "..."}`. SSE `tool_result` events are unchanged.
 - Arguments are validated by JSON Schema **and** by the handler's own checks (defence in depth). Schema errors return `INVALID_ARGUMENTS` with a bounded message naming the field.
-- Permission policy (task 3.3, `security/permissions.py`): `PermissionManager` returns `allow` / `ask` / `deny` per call — the strictest of the risk level (`low` → allow; `medium` → `SOLOMON_MEDIUM_RISK_POLICY`, default **ask**; `high` → `SOLOMON_HIGH_RISK_POLICY`, `ask` or `deny`, never `allow`), per-tool rules (`SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`) and per-permission rules (`SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS`). Rules can only tighten. Until approval gates exist (3.4) `ask` is refused with `APPROVAL_REQUIRED` and `deny` with `PERMISSION_DENIED`; the handler never runs. The audit record carries `policy` and `policy_rule`. All six current tools are low-risk and allowed by default; rules naming unknown tools/permissions are logged at start-up.
+- Permission policy (task 3.3, `security/permissions.py`): `PermissionManager` returns `allow` / `ask` / `deny` per call — the strictest of the risk level (`low` → allow; `medium` → `SOLOMON_MEDIUM_RISK_POLICY`, default **ask**; `high` → `SOLOMON_HIGH_RISK_POLICY`, `ask` or `deny`, never `allow`), per-tool rules (`SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`) and per-permission rules (`SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS`). Rules can only tighten. `deny` is refused with `PERMISSION_DENIED`. The audit record carries `policy`, `policy_rule`, `approval_id`, `approval_status`.
+- Approval gates (task 3.4, `security/approvals.py`): in the **streaming** chat an `ask` call is stored as a pending row in `approvals` (id UUID, tool, risk, rule, arguments preview ≤ 4000 chars and SHA-256, conversation, timestamps), announced via SSE `approval_required`, and the agent waits up to `SOLOMON_APPROVAL_TIMEOUT_S` for `POST /approvals/{id}`. The state moves exactly once from `pending` to `approved` / `denied` / `expired` / `cancelled` (conditional `UPDATE`). Only `approved` for the same tool **and** the same arguments (digest) runs the handler; otherwise the model gets `APPROVAL_DENIED` or `APPROVAL_TIMEOUT`. Approvals never override `deny`. The non-streaming endpoints do not wait: `ask` is refused with `APPROVAL_REQUIRED`. If the request cannot be stored the call is refused too. Waiting is in-process: pending rows left by a previous run are expired on first use and cannot be approved. Lifecycle events go to `solomon.audit` (no argument values).
+- Known limits (TD-26): a client that disconnects during the wait is noticed only when the wait ends, so the request expires (tool does not run, model is not called again) instead of being cancelled at once, and the worker thread stays busy until then; after a denial GPT-OSS-20B sometimes repeats the same call, which asks the user again. All six current tools are low-risk and allowed by default; rules naming unknown tools/permissions are logged at start-up.
 - Audit: one JSON record per call on logger `solomon.audit` — call ID, tool, registered, risk, permissions, argument **keys only**, ok, error code, duration. Argument values are never logged; rejection warnings log the error code only.
 - Unexpected handler exceptions return `"Tool execution failed."`; details go to the server log only.
 
@@ -290,7 +295,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (498 tests + 1 skipped, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite and permission policy matrix (`tests/security`, marker `security`) |
+| pytest (553 tests + 1 skipped, ~12 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}` |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -301,13 +306,14 @@ Markers: `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires
 
 ## 4. Database (PostgreSQL, verified live)
 
-No migration framework. Schema created by `init_db.py` and `init_documents_db.py` (`CREATE TABLE IF NOT EXISTS`).
+No migration framework. Schema created by `init_db.py`, `init_documents_db.py` and `init_approvals_db.py` (`CREATE TABLE IF NOT EXISTS`).
 
 | Table | Rows (audit) | Columns | Used by code |
 |---|---|---|---|
 | `conversations` | 17 | id, title, created_at, updated_at | Yes |
 | `messages` | 58 | id, conversation_id (FK, cascade), role ∈ {system,user,assistant}, content, created_at | Yes |
 | `memories` | 0 | id, category, content, importance 1–5, source_conversation_id, is_active, timestamps | **No** |
+| `approvals` | (new in 3.4) | id UUID, call_id, tool, risk_level, policy_rule, arguments_preview, arguments_sha256, conversation_id (FK, set null), status ∈ {pending,approved,denied,expired,cancelled}, created_at, expires_at, decided_at | Yes |
 | `documents` | 1 | document_id UUID, filename, file_type, sha256, size, page/unit count, parser_version, processing_status, JSONB metadata/storage/content_units/warnings, error_message, timestamps | Yes |
 
 Observation: `storage/documents/` contains files for **2** document IDs while the table has **1** row — one orphaned set of files.
@@ -320,18 +326,20 @@ Every DB call opens a new connection (no pool). Installed extensions: `plpgsql` 
 
 | File | Lines | Responsibility |
 |---|---|---|
-| `lib/main.dart` | 2275 | API client (`JarvisApi`), models, entire chat UI: sidebar, persistent/temporary chats, SSE parsing, tool-activity feed, Markdown rendering, Excel download, health check |
+| `lib/main.dart` | 2385 | API client (`JarvisApi`, incl. `decideApproval`), models, entire chat UI: sidebar, persistent/temporary chats, SSE parsing, tool-activity feed (incl. `NEEDS APPROVAL` state), Markdown rendering, Excel download, health check |
+| `lib/approval_dialog.dart` | 172 | `ApprovalRequest` (parses `approval_required`) and the approval dialog: tool, risk, reason, arguments, countdown; *Allow once* / *Deny*; closes itself on expiry or when the backend reports the request resolved |
 | `lib/documents_api.dart` | 236 | Documents REST client |
 | `lib/documents_screen.dart` | 742 | Document library: upload, list, preview Markdown, download original |
 | `test/widget_test.dart` | 17 | Smoke widget test (app starts, key labels present) |
+| `test/approval_dialog_test.dart` | 146 | Event parsing and dialog behaviour (allow, deny, barrier, countdown, external resolve) |
 
 - Package `jarvis_app`, binary `jarvis_app`, application ID `com.example.jarvis_app`.
 - Backend URL `http://127.0.0.1:8001` hard-coded in two files.
 - Greeting text "Hello, Karim." is hard-coded.
 - Only the Linux platform is configured.
-- `flutter analyze`: 1 info-level issue. `flutter test`: 1/1 passing.
+- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 11/11 passing.
 
-Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test.
+Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test and the approval dialog; the wiring of approval events in `main.dart` is checked by `flutter analyze` only, not by a GUI run.
 
 ---
 
@@ -339,7 +347,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 | Area | Present | Missing |
 |---|---|---|
-| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); enforced time budgets; audit log (keys only) | Approval gates, killing hung handlers, persistent audit store |
+| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); approval gates in the streaming chat (exact-arguments match, single decision, timeout); enforced time budgets; audit log (keys only) | Approval endpoint authentication (3.6), killing hung handlers, persistent audit store |
 | Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
 | Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
 | Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |

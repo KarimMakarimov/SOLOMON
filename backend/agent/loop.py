@@ -19,7 +19,12 @@ Rules:
 * a tool call without an id gets ``jarvis_tool_<round index>_<call index>``
   once, used in the transcript, for execution and in events;
 * the open model turn is always closed, also when the consumer stops early
-  (``GeneratorExit``).
+  (``GeneratorExit``);
+* with an ``approvals`` broker, a call that needs approval is announced
+  (``ApprovalRequested``), the loop blocks until the broker returns the
+  outcome (``ApprovalResolved``) and the outcome is passed to
+  ``execute_tool(..., approval=outcome)``; a request still pending when the
+  consumer stops is cancelled.
 """
 
 from __future__ import annotations
@@ -27,11 +32,13 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Generator
-from typing import Any
+from typing import Any, Protocol
 
 from .events import (
     AgentEvent,
     AgentFinished,
+    ApprovalRequested,
+    ApprovalResolved,
     RoundFinished,
     RoundStarted,
     TextDelta,
@@ -52,6 +59,23 @@ TOOL_LIMIT_ERROR = "The maximum number of tool calls for this request was reache
 ExecuteTool = Callable[..., str]
 
 
+class ApprovalBroker(Protocol):
+    """Obtains the user's decision for calls the permission policy marks ``ask``.
+
+    ``request`` returns a ticket (with ``id``, ``risk_level``, ``policy_rule``,
+    ``arguments_preview``) or ``None`` if no approval is needed or possible;
+    ``wait`` blocks and returns the final ticket (with ``status``).
+    """
+
+    timeout_s: float
+
+    def request(self, tool_call: dict[str, Any], call_id: str) -> Any | None: ...
+
+    def wait(self, ticket: Any) -> Any: ...
+
+    def cancel(self, ticket: Any) -> None: ...
+
+
 class EmptyModelResponse(RuntimeError):
     """The model ended without tool calls and without answer text."""
 
@@ -63,6 +87,7 @@ def run_agent(
     execute_tool: ExecuteTool,
     max_rounds: int,
     max_tool_calls: int,
+    approvals: ApprovalBroker | None = None,
 ) -> Generator[AgentEvent, None, None]:
     """Run the loop over ``messages`` (extended in place with the transcript).
 
@@ -73,6 +98,7 @@ def run_agent(
     answer_parts: list[str] = []
     executed_tool_calls = 0
     turn: ModelTurn | None = None
+    pending_ticket: Any | None = None
 
     try:
         for round_index in range(max_rounds + 1):
@@ -139,14 +165,36 @@ def run_agent(
                 if executed_tool_calls >= max_tool_calls:
                     content = json.dumps({"ok": False, "error": TOOL_LIMIT_ERROR})
                 else:
-                    content = execute_tool(
-                        {
-                            "id": call_id,
-                            "type": "function",
-                            "function": {"name": call.name, "arguments": call.arguments},
-                        },
-                        call_id=call_id,
-                    )
+                    tool_call = {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.arguments},
+                    }
+                    ticket = approvals.request(tool_call, call_id) if approvals else None
+                    if ticket is None:
+                        content = execute_tool(tool_call, call_id=call_id)
+                    else:
+                        pending_ticket = ticket
+                        yield ApprovalRequested(
+                            approval_id=ticket.id,
+                            call_id=call_id,
+                            name=call.name,
+                            risk_level=ticket.risk_level,
+                            reason=ticket.policy_rule,
+                            arguments_preview=ticket.arguments_preview,
+                            expires_in_s=int(approvals.timeout_s),
+                            round=round_number,
+                        )
+                        outcome = approvals.wait(ticket)
+                        pending_ticket = None
+                        yield ApprovalResolved(
+                            approval_id=ticket.id,
+                            call_id=call_id,
+                            name=call.name,
+                            status=getattr(outcome.status, "value", outcome.status),
+                            round=round_number,
+                        )
+                        content = execute_tool(tool_call, call_id=call_id, approval=outcome)
                     executed_tool_calls += 1
 
                 messages.append({
@@ -167,6 +215,8 @@ def run_agent(
         raise RuntimeError("Unexpected agent loop termination.")  # pragma: no cover
 
     finally:
+        if pending_ticket is not None and approvals is not None:
+            approvals.cancel(pending_ticket)
         if turn is not None:
             try:
                 turn.close()

@@ -10,6 +10,7 @@ import 'package:markdown_code_blocks/markdown_code_blocks.dart';
 import 'package:http/http.dart' as http;
 import 'package:file_picker/file_picker.dart';
 
+import 'approval_dialog.dart';
 import 'documents_api.dart';
 import 'documents_screen.dart';
 
@@ -88,6 +89,28 @@ class JarvisApi {
     final response = await http
         .delete(Uri.parse('$baseUrl/chats/$chatId'))
         .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200) {
+      throw Exception(errorMessage(response));
+    }
+  }
+
+  // ----------------------------------------------------------
+  // APPROVALS
+  // ----------------------------------------------------------
+
+  /// Approves or denies a pending tool call (SSE `approval_required`).
+  static Future<void> decideApproval(
+    String approvalId, {
+    required bool approve,
+  }) async {
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/approvals/${Uri.encodeComponent(approvalId)}'),
+          headers: headers,
+          body: jsonEncode({'decision': approve ? 'approve' : 'deny'}),
+        )
+        .timeout(const Duration(seconds: 10));
 
     if (response.statusCode != 200) {
       throw Exception(errorMessage(response));
@@ -341,6 +364,8 @@ class _JarvisHomeState extends State<JarvisHome> {
   List<ChatMessage> _messages = [];
   List<DocumentItem> _selectedDocuments = [];
   final Set<String> _downloadingWorkbookIds = {};
+  // Completed when the backend reports an approval as resolved; closes its dialog.
+  final Map<String, Completer<void>> _approvalResolvers = {};
 
   int? _activeChatId;
 
@@ -949,9 +974,59 @@ class _JarvisHomeState extends State<JarvisHome> {
       return <String, dynamic>{};
     }
 
+    List<ToolActivity> withActivityStatus(
+      List<ToolActivity> activities,
+      String? callId,
+      String status,
+    ) {
+      return activities.map((activity) {
+        if (activity.id != callId) return activity;
+        return activity.copyWith(status: status);
+      }).toList();
+    }
+
     void onEvent(Map<String, dynamic> event) {
       final type = event['type'];
       if (type == null) return;
+
+      if (type == 'approval_required') {
+        final request = ApprovalRequest.fromEvent(event);
+        if (request == null) return;
+        updateAssistant(
+          (current) => ChatMessage(
+            role: 'assistant',
+            content: current.content,
+            activities: withActivityStatus(
+              current.activities,
+              request.callId,
+              'awaiting_approval',
+            ),
+            status: 'Waiting for your approval',
+          ),
+        );
+        unawaited(_askApproval(request));
+        return;
+      }
+
+      if (type == 'approval_result') {
+        _approvalResolvers.remove(event['id']?.toString())?.complete();
+        final approved = event['status'] == 'approved';
+        updateAssistant(
+          (current) => ChatMessage(
+            role: 'assistant',
+            content: current.content,
+            activities: approved
+                ? withActivityStatus(
+                    current.activities,
+                    event['call_id']?.toString(),
+                    'running',
+                  )
+                : current.activities,
+            status: approved ? 'Running tool' : 'Checking result',
+          ),
+        );
+        return;
+      }
 
       if (type == 'agent_status') {
         updateAssistant(
@@ -1027,6 +1102,7 @@ class _JarvisHomeState extends State<JarvisHome> {
         );
       }
 
+      _closeApprovalDialogs();
       if (!mounted) return;
       updateAssistant(
         (current) => ChatMessage(
@@ -1046,6 +1122,7 @@ class _JarvisHomeState extends State<JarvisHome> {
         }
       }
     } catch (error) {
+      _closeApprovalDialogs();
       if (!mounted) return;
       setState(() {
         if (assistantIndex >= 1 && assistantIndex < _messages.length) {
@@ -1057,6 +1134,32 @@ class _JarvisHomeState extends State<JarvisHome> {
       });
       _showError(error);
     }
+  }
+
+  Future<void> _askApproval(ApprovalRequest request) async {
+    if (!mounted) return;
+    final resolved = Completer<void>();
+    _approvalResolvers[request.id] = resolved;
+    final approve = await showApprovalDialog(
+      context,
+      request,
+      resolved: resolved.future,
+    );
+    _approvalResolvers.remove(request.id);
+    // null: the dialog timed out or the request was resolved elsewhere.
+    if (approve == null || !mounted) return;
+    try {
+      await JarvisApi.decideApproval(request.id, approve: approve);
+    } catch (error) {
+      _showError(error);
+    }
+  }
+
+  void _closeApprovalDialogs() {
+    for (final resolver in _approvalResolvers.values) {
+      if (!resolver.isCompleted) resolver.complete();
+    }
+    _approvalResolvers.clear();
   }
 
   void _setPrompt(String prompt) {
@@ -1975,6 +2078,7 @@ class _JarvisHomeState extends State<JarvisHome> {
   Widget _toolActivityTile(ToolActivity activity) {
     final success = activity.status == 'success';
     final failed = activity.status == 'error';
+    final awaiting = activity.status == 'awaiting_approval';
     final label = switch (activity.name) {
       'calculate_area' => 'Calculate area',
       'calculate_average' => 'Calculate average',
@@ -1997,18 +2101,22 @@ class _JarvisHomeState extends State<JarvisHome> {
         ? 'COMPLETED'
         : failed
         ? 'FAILED'
+        : awaiting
+        ? 'NEEDS APPROVAL'
         : 'RUNNING';
     final stateColor = success
         ? const Color(0xFF70D6AE)
         : failed
         ? const Color(0xFFFF8989)
+        : awaiting
+        ? const Color(0xFF9EACFF)
         : const Color(0xFFFFC66D);
 
     return Theme(
       data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
         key: PageStorageKey<String>('tool-${activity.id}'),
-        initiallyExpanded: activity.status == 'running',
+        initiallyExpanded: activity.status == 'running' || awaiting,
         tilePadding: const EdgeInsets.symmetric(horizontal: 14),
         childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
         leading: Icon(icon, size: 18, color: const Color(0xFF9EACFF)),
@@ -2043,6 +2151,8 @@ class _JarvisHomeState extends State<JarvisHome> {
                   ? Icons.check_circle
                   : failed
                   ? Icons.error
+                  : awaiting
+                  ? Icons.front_hand_outlined
                   : Icons.more_horiz,
               size: 15,
               color: stateColor,

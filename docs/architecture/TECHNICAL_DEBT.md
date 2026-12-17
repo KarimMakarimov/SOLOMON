@@ -16,7 +16,7 @@
 | ID | Title | Severity | Area | Roadmap phase |
 |---|---|---|---|---|
 | TD-01 | No unified tool registry / executor — **resolved in 2.1** | S1 | Tools | 2 |
-| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **mostly resolved in 2.1–2.2** (approval gates and persistent audit pending) | S1 | Tools / Security | 2–3 |
+| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **mostly resolved in 2.1–3.4** (persistent audit pending) | S1 | Tools / Security | 2–3 |
 | TD-03 | Duplicated agent loops — **resolved in 2.3** | S1 | Agent | 2, 5 |
 | TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
@@ -40,6 +40,7 @@
 | TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
 | TD-24 | Excel tools let semantically wrong formulas pass validation — **resolved in 2.6** | S1 | Excel / Agent | 2–5 |
 | TD-25 | llama-server runs without API key and with permissive CORS | S2 | Security / Runtime | 3–4 |
+| TD-26 | Approval wait does not notice client disconnects; model may re-ask after a denial | S3 | Agent / UX | 3–4 |
 
 ---
 
@@ -62,6 +63,8 @@
 > **Status after task 2.1:** risk levels, permissions and declared timeouts exist; high risk is refused; audit records go to logger `solomon.audit` (keys only). Remaining: approval gates (3.4), persistent audit store (3.5).
 >
 > **Status after task 3.3:** `security.PermissionManager` decides allow/ask/deny from risk level and tighten-only tool/permission rules (settings `SOLOMON_*_RISK_POLICY`, `SOLOMON_{DENY,ASK}_{TOOLS,PERMISSIONS}`); medium risk now asks by default (owner decision); high risk can never be auto-allowed; decisions are audited.
+>
+> **Status after task 3.4:** `ask` calls in the streaming chat wait for the user's decision (`approvals` table, SSE `approval_required`, `POST /approvals/{id}`, Flutter dialog); approval is bound to the exact arguments. Remaining: persistent audit store (3.5), endpoint authentication (3.6), see TD-26.
 >
 > **Status after task 2.2:** time budgets enforced via a bounded worker pool; queued calls past their budget are cancelled; running handlers that overrun are abandoned (cannot be killed) and their late completion is audited.
 
@@ -184,6 +187,11 @@
 - **Verified:** llama-server logs `no API key is set and CORS allows all origins`. It binds to 127.0.0.1.
 - **Suspected:** any web page in the user's browser could send requests to the local model (resource use, prompt access). Needs a test.
 - **Fix:** start llama-server with an API key generated per launch by the Runtime Manager (backend passes it in the OpenAI client); restrict CORS.
+
+### TD-26 — Approval wait does not notice client disconnects; model may re-ask after a denial (S3)
+- **Verified (e2e 2026-12-17, GPT-OSS-20B):** the SSE generator blocks in a worker thread while waiting; a client that disconnects is noticed only when the wait ends, so the request becomes `expired` after `SOLOMON_APPROVAL_TIMEOUT_S` instead of `cancelled`, and the thread stays busy until then (the tool does not run and the model is not called again). After a denial the model once repeated the identical call, so the user was asked twice in one reply.
+- **Impact:** a busy thread per abandoned approval (bounded by the timeout); repeated dialogs.
+- **Fix options:** async streaming with disconnect polling during the wait; within one run, refuse an identical call (same tool and argument digest) that the user already denied without asking again, and/or phrase the denial so the model does not retry.
 
 ---
 

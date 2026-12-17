@@ -8,11 +8,13 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
 from jsonschema.exceptions import best_match
 
+from security.approvals import ApprovalRequest, ApprovalStatus, arguments_digest
 from security.permissions import Decision, PermissionManager, PolicyDecision
 
 from .registry import ToolRegistry
@@ -27,6 +29,15 @@ MAX_LOGGED_NAME_CHARS = 80
 
 # Upper bound on tool handlers running at the same time.
 DEFAULT_MAX_WORKERS = 4
+
+
+@dataclass(frozen=True)
+class Evaluation:
+    """A call that passed lookup and validation, with its policy decision."""
+
+    spec: ToolSpec
+    arguments: dict[str, Any]
+    policy: PolicyDecision
 
 
 def _truncate(text: str, limit: int = MAX_ERROR_MESSAGE_CHARS) -> str:
@@ -54,7 +65,10 @@ class ToolExecutor:
     Permissions: ``security.PermissionManager`` decides allow / ask / deny.
     Approval gates do not exist yet (roadmap 3.4), so ``ask`` is refused with
     APPROVAL_REQUIRED and ``deny`` with PERMISSION_DENIED; the handler never
-    runs in either case.
+    runs in either case. With an approval gate (streaming chat, roadmap 3.4)
+    the caller first ``evaluate()``s the call, obtains the user's decision and
+    passes it as ``approval``: only an *approved* request for the same tool
+    and the same arguments lets an ``ask`` call run.
     """
 
     def __init__(
@@ -101,11 +115,26 @@ class ToolExecutor:
     def permissions(self) -> PermissionManager:
         return self._permissions
 
+    def evaluate(self, name: Any, raw_arguments: Any) -> Evaluation | None:
+        """Look up, parse and validate a call and decide its policy, without running it.
+
+        Returns ``None`` when the call is invalid; ``execute()`` then reports why.
+        """
+
+        try:
+            spec = self._lookup(name)
+            arguments = self._parse_arguments(raw_arguments)
+            self._validate_arguments(spec, arguments)
+        except _ToolFailure:
+            return None
+        return Evaluation(spec, arguments, self._permissions.decide(spec))
+
     def execute(
         self,
         name: Any,
         raw_arguments: Any,
         call_id: str | None = None,
+        approval: ApprovalRequest | None = None,
     ) -> ToolResult:
         call_id = call_id or f"call_{uuid.uuid4().hex[:12]}"
         started = time.monotonic()
@@ -118,7 +147,7 @@ class ToolExecutor:
             arguments = self._parse_arguments(raw_arguments)
             self._validate_arguments(spec, arguments)
             policy = self._permissions.decide(spec)
-            self._check_policy(spec, policy)
+            self._check_policy(spec, policy, arguments, approval)
             result = self._run_handler(spec, arguments, call_id)
             self._check_output(result)
             outcome = self._result(spec.name, call_id, started, result=result)
@@ -160,7 +189,7 @@ class ToolExecutor:
             )
             logger.exception("Unexpected error while executing tool: %s", outcome.tool)
 
-        self._audit(outcome, spec, arguments, policy)
+        self._audit(outcome, spec, arguments, policy, approval)
         if outcome.ok:
             logger.info("Tool executed: %s", outcome.tool)
         return outcome
@@ -217,7 +246,12 @@ class ToolExecutor:
         )
 
     @staticmethod
-    def _check_policy(spec: ToolSpec, policy: PolicyDecision) -> None:
+    def _check_policy(
+        spec: ToolSpec,
+        policy: PolicyDecision,
+        arguments: dict[str, Any],
+        approval: ApprovalRequest | None,
+    ) -> None:
         if policy.decision is Decision.ALLOW:
             return
         if policy.decision is Decision.DENY:
@@ -225,13 +259,28 @@ class ToolExecutor:
                 ToolErrorCode.PERMISSION_DENIED,
                 f"Tool '{spec.name}' is disabled by the security policy.",
             )
+        if approval is not None and approval.tool == spec.name and (
+            approval.arguments_sha256 == arguments_digest(arguments)
+        ):
+            if approval.status is ApprovalStatus.APPROVED:
+                return
+            if approval.status is ApprovalStatus.EXPIRED:
+                raise _ToolFailure(
+                    ToolErrorCode.APPROVAL_TIMEOUT,
+                    f"Tool '{spec.name}' was not approved in time and did not run.",
+                )
+            if approval.status in (ApprovalStatus.DENIED, ApprovalStatus.CANCELLED):
+                raise _ToolFailure(
+                    ToolErrorCode.APPROVAL_DENIED,
+                    f"The user did not approve running tool '{spec.name}'; it did not run.",
+                )
         if policy.rule.startswith("risk:"):
             reason = f"is {spec.risk_level.value}-risk and requires"
         else:
             reason = "requires"
         raise _ToolFailure(
             ToolErrorCode.APPROVAL_REQUIRED,
-            f"Tool '{spec.name}' {reason} explicit user approval, which is not available yet.",
+            f"Tool '{spec.name}' {reason} explicit user approval, which is only available in the streaming chat.",
         )
 
     def _run_handler(self, spec: ToolSpec, arguments: dict[str, Any], call_id: str) -> Any:
@@ -337,6 +386,7 @@ class ToolExecutor:
         spec: ToolSpec | None,
         arguments: dict[str, Any] | None,
         policy: PolicyDecision | None = None,
+        approval: ApprovalRequest | None = None,
     ) -> None:
         # Argument values may contain user data; only keys are recorded.
         record = {
@@ -348,6 +398,8 @@ class ToolExecutor:
             "permissions": sorted(spec.permissions) if spec else [],
             "policy": policy.decision.value if policy else None,
             "policy_rule": policy.rule if policy else None,
+            "approval_id": approval.id if approval else None,
+            "approval_status": approval.status.value if approval else None,
             "argument_keys": sorted(arguments) if arguments is not None else None,
             "ok": outcome.ok,
             "error_code": outcome.error.code.value if outcome.error else None,

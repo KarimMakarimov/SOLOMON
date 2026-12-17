@@ -28,6 +28,7 @@ read by ``database.py``; they are not part of this module.
 | ``document_storage_root`` | ``SOLOMON_DOCUMENT_STORAGE_ROOT`` (``JARVIS_DOCUMENT_STORAGE_ROOT``) | ``<storage_root>/documents`` |
 | ``excel_output_root`` | ``SOLOMON_EXCEL_OUTPUT_ROOT`` | ``<storage_root>/generated/excel`` |
 | ``workspace_root`` | ``SOLOMON_WORKSPACE_ROOT`` | ``<root>/workspace`` |
+| ``approval_timeout_s`` | ``SOLOMON_APPROVAL_TIMEOUT_S`` | ``120`` |
 | ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` (``JARVIS_MAX_DOCUMENT_BYTES``) | ``104857600`` (100 MiB) |
 | ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
 
@@ -97,6 +98,7 @@ class Settings:
     document_storage_root: Path
     excel_output_root: Path
     workspace_root: Path
+    approval_timeout_s: int
     max_document_bytes: int
     log_dir: Path
     medium_risk_policy: str = "ask"
@@ -241,6 +243,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         document_storage_root=read.path("DOCUMENT_STORAGE_ROOT", storage_root / "documents"),
         excel_output_root=read.path("EXCEL_OUTPUT_ROOT", storage_root / "generated" / "excel"),
         workspace_root=read.path("WORKSPACE_ROOT", PROJECT_ROOT / "workspace"),
+        approval_timeout_s=read.integer("APPROVAL_TIMEOUT_S", 120, minimum=5, maximum=3600),
         max_document_bytes=read.integer(
             "MAX_DOCUMENT_BYTES", 100 * 1024 * 1024, minimum=1, maximum=10 * 1024**3
         ),

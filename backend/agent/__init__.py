@@ -7,18 +7,23 @@ over ``run_agent``.
 from .events import (
     AgentEvent,
     AgentFinished,
+    ApprovalRequested,
+    ApprovalResolved,
     RoundFinished,
     RoundStarted,
     TextDelta,
     ToolFinished,
     ToolStarted,
 )
-from .loop import ROUND_LIMIT_REPLY, TOOL_LIMIT_ERROR, EmptyModelResponse, run_agent
+from .loop import ROUND_LIMIT_REPLY, TOOL_LIMIT_ERROR, ApprovalBroker, EmptyModelResponse, run_agent
 from .model import ChatModel, ModelSettings, ModelToolCall
 
 __all__ = [
     "AgentEvent",
     "AgentFinished",
+    "ApprovalBroker",
+    "ApprovalRequested",
+    "ApprovalResolved",
     "ChatModel",
     "EmptyModelResponse",
     "ModelSettings",
