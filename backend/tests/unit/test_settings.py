@@ -31,6 +31,7 @@ def test_defaults_match_the_values_used_before_task_3_1():
     assert s.storage_root == PROJECT_ROOT / "storage"
     assert s.document_storage_root == PROJECT_ROOT / "storage" / "documents"
     assert s.excel_output_root == PROJECT_ROOT / "storage" / "generated" / "excel"
+    assert s.workspace_root == PROJECT_ROOT / "workspace"
     assert s.log_dir == PROJECT_ROOT / "logs"
 
 
@@ -53,6 +54,7 @@ def test_solomon_names_override_defaults(tmp_path):
         "SOLOMON_EXCEL_OUTPUT_ROOT": str(tmp_path / "xl"),
         "SOLOMON_MAX_DOCUMENT_BYTES": "1024",
         "SOLOMON_LOG_DIR": str(tmp_path / "logs"),
+        "SOLOMON_WORKSPACE_ROOT": str(tmp_path / "ws"),
     })
 
     assert (s.llama_host, s.llama_port, s.api_host, s.api_port) == ("10.0.0.5", 9090, "0.0.0.0", 9001)
@@ -62,6 +64,7 @@ def test_solomon_names_override_defaults(tmp_path):
     assert s.excel_output_root == tmp_path / "xl"
     assert s.max_document_bytes == 1024
     assert s.log_dir == tmp_path / "logs"
+    assert s.workspace_root == tmp_path / "ws"
 
 
 def test_derived_defaults_follow_their_inputs(tmp_path):

@@ -102,6 +102,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
+| `security/` | ~410 | `Workspace` filesystem sandbox (`workspace/input|output|temporary`); not yet used by any tool (roadmap 3.2) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -126,6 +127,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_STORAGE_ROOT` | — | `storage/` |
 | `SOLOMON_DOCUMENT_STORAGE_ROOT` | `JARVIS_DOCUMENT_STORAGE_ROOT` | `<storage root>/documents` |
 | `SOLOMON_EXCEL_OUTPUT_ROOT` | — | `<storage root>/generated/excel` |
+| `SOLOMON_WORKSPACE_ROOT` | — | `workspace/` (git-ignored; created on first use) |
 | `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | — | `logs/` |
 
@@ -188,6 +190,16 @@ Loop rules (identical for both endpoints):
 - Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
 - No token counting or context budgeting.
 - Model errors are returned as a generic HTTP 502 or an SSE `error` event.
+
+### 3.3a Workspace sandbox (`security/workspace.py`)
+
+Task 3.2. Status: **Tested** (194 attack and behaviour cases in `tests/security/test_workspace.py`); **not yet used** — no tool reads or writes user files today. It is the only sanctioned way for future file tools.
+
+- Root `SOLOMON_WORKSPACE_ROOT` (default `<root>/workspace`, mode 0700) with areas `input` (read-only for tools), `output` and `temporary` (new files only). Overwrite and delete are not offered: they are high-risk and wait for the approval gate (3.3/3.4).
+- Untrusted relative paths are rejected before any disk access: absolute/home/drive paths, `.`/`..` and empty components, backslashes, control and Unicode format characters (bidi overrides, zero-width), components that NFKC-normalise to `.`/`..` or a slash, lone surrogates, names over 255 bytes, depth over 32, length over 1024.
+- The filesystem is walked component by component from directory descriptors with `O_NOFOLLOW`: every symbolic link is refused, also one swapped in after a check. Reads take only regular files with one hard link, opened non-blocking (FIFOs cannot hang the agent), with a size cap. Writes use `O_EXCL`, mode 0600.
+- Error messages name `<area>/<path>` only, never host paths; typed codes (`INVALID_PATH`, `SYMLINK`, `NOT_FOUND`, `ALREADY_EXISTS`, `READ_ONLY`, `TOO_LARGE`, `UNSAFE_FILE`, ...).
+- Managed artefacts in `storage/` (documents, generated Excel) keep their own UUID-addressed path checks.
 
 ### 3.4 Tool system
 
@@ -276,7 +288,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (241 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python) |
+| pytest (435 tests + 1 skipped, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite (`tests/security`, marker `security`) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).

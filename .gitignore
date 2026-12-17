@@ -43,6 +43,9 @@ build/
 /storage/generated/
 /storage/temp/
 
+# User workspace (tool input/output/temporary files)
+/workspace/
+
 # Python backups
 *.backup
 *.backup.*

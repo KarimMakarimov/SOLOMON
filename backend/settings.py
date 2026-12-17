@@ -27,6 +27,7 @@ read by ``database.py``; they are not part of this module.
 | ``storage_root`` | ``SOLOMON_STORAGE_ROOT`` | ``<root>/storage`` |
 | ``document_storage_root`` | ``SOLOMON_DOCUMENT_STORAGE_ROOT`` (``JARVIS_DOCUMENT_STORAGE_ROOT``) | ``<storage_root>/documents`` |
 | ``excel_output_root`` | ``SOLOMON_EXCEL_OUTPUT_ROOT`` | ``<storage_root>/generated/excel`` |
+| ``workspace_root`` | ``SOLOMON_WORKSPACE_ROOT`` | ``<root>/workspace`` |
 | ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` (``JARVIS_MAX_DOCUMENT_BYTES``) | ``104857600`` (100 MiB) |
 | ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
 
@@ -80,6 +81,7 @@ class Settings:
     storage_root: Path
     document_storage_root: Path
     excel_output_root: Path
+    workspace_root: Path
     max_document_bytes: int
     log_dir: Path
 
@@ -195,6 +197,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         storage_root=storage_root,
         document_storage_root=read.path("DOCUMENT_STORAGE_ROOT", storage_root / "documents"),
         excel_output_root=read.path("EXCEL_OUTPUT_ROOT", storage_root / "generated" / "excel"),
+        workspace_root=read.path("WORKSPACE_ROOT", PROJECT_ROOT / "workspace"),
         max_document_bytes=read.integer(
             "MAX_DOCUMENT_BYTES", 100 * 1024 * 1024, minimum=1, maximum=10 * 1024**3
         ),
