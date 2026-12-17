@@ -32,6 +32,17 @@ read by ``database.py``; they are not part of this module.
 | ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
+
+Tool permission policy (roadmap 3.3; see ``security/permissions.py``):
+
+| Setting | Variable | Default |
+|---|---|---|
+| ``medium_risk_policy`` | ``SOLOMON_MEDIUM_RISK_POLICY`` (``allow``/``ask``/``deny``) | ``ask`` |
+| ``high_risk_policy`` | ``SOLOMON_HIGH_RISK_POLICY`` (``ask``/``deny``; never ``allow``) | ``ask`` |
+| ``deny_tools``, ``ask_tools`` | ``SOLOMON_DENY_TOOLS``, ``SOLOMON_ASK_TOOLS`` (comma-separated) | empty |
+| ``deny_permissions``, ``ask_permissions`` | ``SOLOMON_DENY_PERMISSIONS``, ``SOLOMON_ASK_PERMISSIONS`` | empty |
+
+Low-risk tools are allowed. The rules can only make the policy stricter.
 """
 
 from __future__ import annotations
@@ -39,6 +50,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -63,6 +75,9 @@ LEGACY_NAMES = frozenset({
 })
 
 
+NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
 class SettingsError(ValueError):
     """A setting has an invalid value. The message names the variable."""
 
@@ -84,6 +99,12 @@ class Settings:
     workspace_root: Path
     max_document_bytes: int
     log_dir: Path
+    medium_risk_policy: str = "ask"
+    high_risk_policy: str = "ask"
+    deny_tools: tuple[str, ...] = ()
+    ask_tools: tuple[str, ...] = ()
+    deny_permissions: tuple[str, ...] = ()
+    ask_permissions: tuple[str, ...] = ()
 
     @property
     def llama_server(self) -> Path:
@@ -92,10 +113,12 @@ class Settings:
     def to_environment(self) -> dict[str, str]:
         """``SOLOMON_*`` variables that reproduce these settings in a child process."""
 
-        return {
-            PREFIX + field.name.upper(): str(getattr(self, field.name))
-            for field in fields(self)
-        }
+        environment = {}
+        for field in fields(self):
+            value = getattr(self, field.name)
+            text = ",".join(value) if isinstance(value, tuple) else str(value)
+            environment[PREFIX + field.name.upper()] = text
+        return environment
 
 
 class _Reader:
@@ -156,6 +179,26 @@ class _Reader:
         value = Path(found[1]) if found else default
         return value.expanduser().resolve()
 
+    def choice(self, name: str, default: str, allowed: tuple[str, ...]) -> str:
+        found = self.raw(name)
+        if not found:
+            return default
+        variable, value = found
+        if value.lower() not in allowed:
+            raise SettingsError(f"{variable} must be one of {', '.join(allowed)}, got {value!r}.")
+        return value.lower()
+
+    def names(self, name: str) -> tuple[str, ...]:
+        found = self.raw(name)
+        if not found:
+            return ()
+        variable, value = found
+        items = sorted({item.strip() for item in value.split(",") if item.strip()})
+        for item in items:
+            if not NAME_PATTERN.fullmatch(item):
+                raise SettingsError(f"{variable} contains an invalid name: {item!r}.")
+        return tuple(items)
+
     def url(self, name: str, default: str) -> str:
         found = self.raw(name)
         variable, value = found if found else (PREFIX + name, default)
@@ -202,6 +245,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             "MAX_DOCUMENT_BYTES", 100 * 1024 * 1024, minimum=1, maximum=10 * 1024**3
         ),
         log_dir=read.path("LOG_DIR", PROJECT_ROOT / "logs"),
+        medium_risk_policy=read.choice("MEDIUM_RISK_POLICY", "ask", ("allow", "ask", "deny")),
+        high_risk_policy=read.choice("HIGH_RISK_POLICY", "ask", ("ask", "deny")),
+        deny_tools=read.names("DENY_TOOLS"),
+        ask_tools=read.names("ASK_TOOLS"),
+        deny_permissions=read.names("DENY_PERMISSIONS"),
+        ask_permissions=read.names("ASK_PERMISSIONS"),
     )
 
 

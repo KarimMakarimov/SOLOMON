@@ -61,6 +61,8 @@
 
 > **Status after task 2.1:** risk levels, permissions and declared timeouts exist; high risk is refused; audit records go to logger `solomon.audit` (keys only). Remaining: approval gates (3.4), persistent audit store (3.5).
 >
+> **Status after task 3.3:** `security.PermissionManager` decides allow/ask/deny from risk level and tighten-only tool/permission rules (settings `SOLOMON_*_RISK_POLICY`, `SOLOMON_{DENY,ASK}_{TOOLS,PERMISSIONS}`); medium risk now asks by default (owner decision); high risk can never be auto-allowed; decisions are audited.
+>
 > **Status after task 2.2:** time budgets enforced via a bounded worker pool; queued calls past their budget are cancelled; running handlers that overrun are abandoned (cannot be killed) and their late completion is audited.
 
 ### TD-03 — Duplicated agent loops (S1)
@@ -88,7 +90,7 @@
 - **Impact:** environment cannot be reproduced; regressions are not detected.
 - **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
 
-> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 211 after 2.3/2.4 with the fake LLM, 241 after 3.1, 435 after 3.2). Remaining: CI.
+> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 211 after 2.3/2.4 with the fake LLM, 241 after 3.1, 435 after 3.2, 498 after 3.3). Remaining: CI.
 
 ### TD-07 — Model configuration diverges from documentation (S1)
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.

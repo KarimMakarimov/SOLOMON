@@ -30,6 +30,7 @@ from document_engine.context.document_context_builder import (
 )
 from document_engine.documents_router import router as documents_router
 from document_agent.excel.tools import resolve_excel_workbook
+from security.permissions import PermissionManager
 from tools import ToolExecutor, build_default_registry
 
 
@@ -117,7 +118,7 @@ SYSTEM_MESSAGE = {
 # No shell, filesystem, Python-eval, or arbitrary code execution.
 
 TOOL_REGISTRY = build_default_registry()
-TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY)
+TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY, permissions=PermissionManager.from_settings())
 
 # OpenAI-compatible tool declarations sent to the model.
 TOOLS = TOOL_REGISTRY.openai_schemas()

@@ -1,4 +1,4 @@
-"""Security services: filesystem sandbox (more to come: permissions, approvals)."""
+"""Security services: filesystem sandbox and permission policy (approvals: roadmap 3.4)."""
 
 from .workspace import (
     Area,

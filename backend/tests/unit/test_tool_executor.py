@@ -3,6 +3,7 @@ import logging
 
 import pytest
 
+from security.permissions import Decision, PermissionManager, PermissionPolicy
 from tools import RiskLevel, ToolErrorCode, ToolExecutor, ToolRegistry, ToolSpec
 
 
@@ -130,21 +131,64 @@ def test_high_risk_tool_is_refused_and_not_run():
     assert calls == []
 
 
-def test_medium_risk_tool_runs_by_default():
-    assert _executor(_spec(risk_level=RiskLevel.MEDIUM)).execute("echo", {"text": "x"}).ok
+def test_medium_risk_tool_asks_by_default():
+    # Default changed in task 3.3 (owner decision): medium risk needs approval.
+    result = _executor(_spec(risk_level=RiskLevel.MEDIUM)).execute("echo", {"text": "x"})
+    assert result.error.code == ToolErrorCode.APPROVAL_REQUIRED
+    assert result.error.message == (
+        "Tool 'echo' is medium-risk and requires explicit user approval, which is not available yet."
+    )
 
 
-def test_medium_risk_can_be_restricted():
+def test_medium_risk_can_be_allowed_by_policy():
     executor = ToolExecutor(
         ToolRegistry([_spec(risk_level=RiskLevel.MEDIUM)]),
-        auto_allowed_risks=frozenset({RiskLevel.LOW}),
+        permissions=PermissionManager(PermissionPolicy(medium_risk=Decision.ALLOW)),
     )
-    assert executor.execute("echo", {"text": "x"}).error.code == ToolErrorCode.APPROVAL_REQUIRED
+    assert executor.execute("echo", {"text": "x"}).ok
 
 
 def test_high_risk_can_never_be_auto_allowed():
     with pytest.raises(ValueError):
-        ToolExecutor(ToolRegistry(), auto_allowed_risks=frozenset(RiskLevel))
+        PermissionPolicy(high_risk=Decision.ALLOW)
+
+
+def test_denied_tool_is_refused_and_not_run():
+    calls = []
+    executor = ToolExecutor(
+        ToolRegistry([_spec(handler=lambda arguments: calls.append(arguments) or {})]),
+        permissions=PermissionManager(PermissionPolicy(deny_permissions=frozenset({"test.permission"}))),
+    )
+
+    result = executor.execute("echo", {"text": "x"})
+
+    assert result.error.code == ToolErrorCode.PERMISSION_DENIED
+    assert result.error.message == "Tool 'echo' is disabled by the security policy."
+    assert calls == []
+
+
+def test_tool_rule_asks_with_neutral_message():
+    executor = ToolExecutor(
+        ToolRegistry([_spec()]),
+        permissions=PermissionManager(PermissionPolicy(ask_tools=frozenset({"echo"}))),
+    )
+
+    result = executor.execute("echo", {"text": "x"})
+
+    assert result.error.code == ToolErrorCode.APPROVAL_REQUIRED
+    assert result.error.message == "Tool 'echo' requires explicit user approval, which is not available yet."
+
+
+def test_unknown_rule_targets_are_logged(caplog):
+    with caplog.at_level(logging.WARNING, logger="jarvis"):
+        ToolExecutor(
+            ToolRegistry([_spec()]),
+            permissions=PermissionManager(PermissionPolicy(
+                deny_tools=frozenset({"no_such_tool"}),
+                ask_permissions=frozenset({"no.such.permission", "test.permission"}),
+            )),
+        )
+    assert "Permission rules match no registered tool or permission: tool:no_such_tool, permission:no.such.permission" in caplog.messages
 
 
 def test_audit_record_contains_metadata_but_not_values(caplog):
@@ -161,6 +205,8 @@ def test_audit_record_contains_metadata_but_not_values(caplog):
         "registered": True,
         "risk_level": "low",
         "permissions": ["test.permission"],
+        "policy": "allow",
+        "policy_rule": "risk:low",
         "argument_keys": ["text"],
         "ok": True,
         "error_code": None,

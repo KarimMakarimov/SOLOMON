@@ -13,8 +13,10 @@ from typing import Any
 
 from jsonschema.exceptions import best_match
 
+from security.permissions import Decision, PermissionManager, PolicyDecision
+
 from .registry import ToolRegistry
-from .spec import RiskLevel, ToolError, ToolErrorCode, ToolResult, ToolSpec
+from .spec import ToolError, ToolErrorCode, ToolResult, ToolSpec
 
 
 logger = logging.getLogger("jarvis")
@@ -22,9 +24,6 @@ audit_logger = logging.getLogger("solomon.audit")
 
 MAX_ERROR_MESSAGE_CHARS = 500
 MAX_LOGGED_NAME_CHARS = 80
-
-# Until approval gates exist (roadmap task 3.4) high-risk tools are refused.
-DEFAULT_AUTO_ALLOWED_RISKS = frozenset({RiskLevel.LOW, RiskLevel.MEDIUM})
 
 # Upper bound on tool handlers running at the same time.
 DEFAULT_MAX_WORKERS = 4
@@ -37,7 +36,7 @@ def _truncate(text: str, limit: int = MAX_ERROR_MESSAGE_CHARS) -> str:
 class ToolExecutor:
     """Run one tool call through the standard pipeline.
 
-    lookup -> argument parsing -> JSON Schema validation -> risk policy ->
+    lookup -> argument parsing -> JSON Schema validation -> permission policy ->
     handler (bounded worker pool, time budget) -> output check ->
     audit record -> ToolResult
 
@@ -51,20 +50,30 @@ class ToolExecutor:
     ``abandoned_runs`` reports how many are still running. Tools that may
     hang must therefore enforce their own internal limits as well (the Excel
     validator stops LibreOffice after 120 s).
+
+    Permissions: ``security.PermissionManager`` decides allow / ask / deny.
+    Approval gates do not exist yet (roadmap 3.4), so ``ask`` is refused with
+    APPROVAL_REQUIRED and ``deny`` with PERMISSION_DENIED; the handler never
+    runs in either case.
     """
 
     def __init__(
         self,
         registry: ToolRegistry,
-        auto_allowed_risks: frozenset[RiskLevel] = DEFAULT_AUTO_ALLOWED_RISKS,
+        permissions: PermissionManager | None = None,
         max_workers: int = DEFAULT_MAX_WORKERS,
     ) -> None:
-        if RiskLevel.HIGH in auto_allowed_risks:
-            raise ValueError("High-risk tools can never be auto-allowed.")
         if not isinstance(max_workers, int) or max_workers < 1:
             raise ValueError("max_workers must be a positive integer.")
         self._registry = registry
-        self._auto_allowed_risks = frozenset(auto_allowed_risks)
+        self._permissions = permissions or PermissionManager()
+        specs = [registry.get(name) for name in registry.names()]
+        unknown = self._permissions.unknown_rule_targets(
+            (spec.name for spec in specs),
+            (permission for spec in specs for permission in spec.permissions),
+        )
+        if unknown:
+            logger.warning("Permission rules match no registered tool or permission: %s", ", ".join(unknown))
         self._pool = ThreadPoolExecutor(
             max_workers=max_workers,
             thread_name_prefix="solomon-tool",
@@ -88,6 +97,10 @@ class ToolExecutor:
     def registry(self) -> ToolRegistry:
         return self._registry
 
+    @property
+    def permissions(self) -> PermissionManager:
+        return self._permissions
+
     def execute(
         self,
         name: Any,
@@ -98,12 +111,14 @@ class ToolExecutor:
         started = time.monotonic()
         spec: ToolSpec | None = None
         arguments: dict[str, Any] | None = None
+        policy: PolicyDecision | None = None
 
         try:
             spec = self._lookup(name)
             arguments = self._parse_arguments(raw_arguments)
             self._validate_arguments(spec, arguments)
-            self._check_policy(spec)
+            policy = self._permissions.decide(spec)
+            self._check_policy(spec, policy)
             result = self._run_handler(spec, arguments, call_id)
             self._check_output(result)
             outcome = self._result(spec.name, call_id, started, result=result)
@@ -145,7 +160,7 @@ class ToolExecutor:
             )
             logger.exception("Unexpected error while executing tool: %s", outcome.tool)
 
-        self._audit(outcome, spec, arguments)
+        self._audit(outcome, spec, arguments, policy)
         if outcome.ok:
             logger.info("Tool executed: %s", outcome.tool)
         return outcome
@@ -201,13 +216,23 @@ class ToolExecutor:
             _truncate(f"{prefix}: {error.message}"),
         )
 
-    def _check_policy(self, spec: ToolSpec) -> None:
-        if spec.risk_level not in self._auto_allowed_risks:
+    @staticmethod
+    def _check_policy(spec: ToolSpec, policy: PolicyDecision) -> None:
+        if policy.decision is Decision.ALLOW:
+            return
+        if policy.decision is Decision.DENY:
             raise _ToolFailure(
-                ToolErrorCode.APPROVAL_REQUIRED,
-                f"Tool '{spec.name}' is {spec.risk_level.value}-risk and requires "
-                "explicit user approval, which is not available yet.",
+                ToolErrorCode.PERMISSION_DENIED,
+                f"Tool '{spec.name}' is disabled by the security policy.",
             )
+        if policy.rule.startswith("risk:"):
+            reason = f"is {spec.risk_level.value}-risk and requires"
+        else:
+            reason = "requires"
+        raise _ToolFailure(
+            ToolErrorCode.APPROVAL_REQUIRED,
+            f"Tool '{spec.name}' {reason} explicit user approval, which is not available yet.",
+        )
 
     def _run_handler(self, spec: ToolSpec, arguments: dict[str, Any], call_id: str) -> Any:
         future = self._pool.submit(spec.handler, arguments)
@@ -311,6 +336,7 @@ class ToolExecutor:
         outcome: ToolResult,
         spec: ToolSpec | None,
         arguments: dict[str, Any] | None,
+        policy: PolicyDecision | None = None,
     ) -> None:
         # Argument values may contain user data; only keys are recorded.
         record = {
@@ -320,6 +346,8 @@ class ToolExecutor:
             "registered": spec is not None,
             "risk_level": spec.risk_level.value if spec else None,
             "permissions": sorted(spec.permissions) if spec else [],
+            "policy": policy.decision.value if policy else None,
+            "policy_rule": policy.rule if policy else None,
             "argument_keys": sorted(arguments) if arguments is not None else None,
             "ok": outcome.ok,
             "error_code": outcome.error.code.value if outcome.error else None,

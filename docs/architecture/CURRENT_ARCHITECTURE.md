@@ -102,7 +102,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
-| `security/` | ~410 | `Workspace` filesystem sandbox (`workspace/input|output|temporary`); not yet used by any tool (roadmap 3.2) | Tested |
+| `security/` | ~600 | `Workspace` filesystem sandbox (3.2, not yet used by a tool) and `PermissionManager` tool policy (3.3, used by `ToolExecutor`) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -128,6 +128,8 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_DOCUMENT_STORAGE_ROOT` | `JARVIS_DOCUMENT_STORAGE_ROOT` | `<storage root>/documents` |
 | `SOLOMON_EXCEL_OUTPUT_ROOT` | — | `<storage root>/generated/excel` |
 | `SOLOMON_WORKSPACE_ROOT` | — | `workspace/` (git-ignored; created on first use) |
+| `SOLOMON_MEDIUM_RISK_POLICY` / `SOLOMON_HIGH_RISK_POLICY` | — | `ask` / `ask` (high: `ask` or `deny` only) |
+| `SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`, `SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS` | — | empty (comma-separated names) |
 | `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | — | `logs/` |
 
@@ -210,7 +212,7 @@ Package `backend/tools/` (roadmap task 2.1). Status: **Tested**.
 | `ToolSpec` | `tools/spec.py` | Immutable declaration: name, description, JSON Schema (`input_schema`), handler, `risk_level` (`low`/`medium`/`high`), `permissions`, `timeout_s` |
 | `ToolResult`, `ToolError`, `ToolErrorCode` | `tools/spec.py` | Structured outcome: `ok`, `tool`, `call_id`, `result`, `error{code, message}`, `duration_ms` |
 | `ToolRegistry` | `tools/registry.py` | Ordered allowlist; rejects duplicates and invalid schemas at start-up; generates OpenAI tool declarations |
-| `ToolExecutor` | `tools/executor.py` | Pipeline: lookup → argument parsing → JSON Schema validation → risk policy → handler → output JSON check → audit record |
+| `ToolExecutor` | `tools/executor.py` | Pipeline: lookup → argument parsing → JSON Schema validation → permission policy (`security/permissions.py`) → handler → output JSON check → audit record |
 | `build_default_registry()` | `tools/__init__.py` | The application's tool set, in model-presentation order |
 | Built-in declarations | `tools/builtin/calculators.py`, `tools/builtin/excel.py` | Calculator handlers + schemas; risk/permissions/timeouts for the Excel handlers that remain in `document_agent/excel/tools.py` |
 
@@ -228,7 +230,7 @@ Behaviour:
 - `api.TOOLS` (sent to the model) is generated from the registry. Compared with the pre-2.1 declarations, the only change is `additionalProperties: false` on the three calculator schemas (stricter; handlers already rejected extra keys). Excel declarations are byte-identical.
 - `api.execute_tool_call(tool_call, call_id=None)` remains the single entry point for the agent loop and returns the unchanged model payload `{"ok": true, "result": ...}` / `{"ok": false, "error": "..."}`. SSE `tool_result` events are unchanged.
 - Arguments are validated by JSON Schema **and** by the handler's own checks (defence in depth). Schema errors return `INVALID_ARGUMENTS` with a bounded message naming the field.
-- Risk policy: `low` and `medium` run; `high` is refused with `APPROVAL_REQUIRED` until approval gates exist (task 3.4). The executor cannot be configured to auto-allow `high`.
+- Permission policy (task 3.3, `security/permissions.py`): `PermissionManager` returns `allow` / `ask` / `deny` per call — the strictest of the risk level (`low` → allow; `medium` → `SOLOMON_MEDIUM_RISK_POLICY`, default **ask**; `high` → `SOLOMON_HIGH_RISK_POLICY`, `ask` or `deny`, never `allow`), per-tool rules (`SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`) and per-permission rules (`SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS`). Rules can only tighten. Until approval gates exist (3.4) `ask` is refused with `APPROVAL_REQUIRED` and `deny` with `PERMISSION_DENIED`; the handler never runs. The audit record carries `policy` and `policy_rule`. All six current tools are low-risk and allowed by default; rules naming unknown tools/permissions are logged at start-up.
 - Audit: one JSON record per call on logger `solomon.audit` — call ID, tool, registered, risk, permissions, argument **keys only**, ok, error code, duration. Argument values are never logged; rejection warnings log the error code only.
 - Unexpected handler exceptions return `"Tool execution failed."`; details go to the server log only.
 
@@ -288,7 +290,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (435 tests + 1 skipped, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite (`tests/security`, marker `security`) |
+| pytest (498 tests + 1 skipped, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite and permission policy matrix (`tests/security`, marker `security`) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -337,7 +339,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 | Area | Present | Missing |
 |---|---|---|
-| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; high risk refused; enforced time budgets; audit log (keys only) | Approval gates, killing hung handlers, persistent audit store |
+| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); enforced time budgets; audit log (keys only) | Approval gates, killing hung handlers, persistent audit store |
 | Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
 | Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
 | Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |
