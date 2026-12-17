@@ -94,6 +94,17 @@ def _safe_upload_filename(filename: str | None) -> str:
     return name
 
 
+def _client_error(exc: Exception) -> str:
+    """Error text for the client without paths inside the storage root.
+
+    Parser libraries put the file path in their messages (e.g. PyMuPDF's
+    "Failed to open file '/…/original/<id>_x.pdf'"); the API hides storage
+    paths everywhere else (roadmap 3.10).
+    """
+
+    return re.sub(re.escape(str(STORAGE_ROOT)) + r"[^\s'\"]*", "<file>", str(exc))
+
+
 def _public_document(row: dict[str, Any]) -> dict[str, Any]:
     """Return public metadata without internal filesystem paths."""
 
@@ -273,7 +284,7 @@ def upload_document(file: UploadFile = File(...)):
     except (ValueError, PermissionError) as exc:
         raise HTTPException(
             status_code=400,
-            detail=str(exc),
+            detail=_client_error(exc),
         ) from exc
 
     except Exception as exc:

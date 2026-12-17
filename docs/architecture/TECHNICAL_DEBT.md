@@ -34,7 +34,7 @@
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
 | TD-19 | Legacy JARVIS naming | S3 | Naming | ✅ resolved (DB renamed in 3.8) |
-| TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
+| TD-20 | Document engine has no automated tests | S2 | QA | ✅ resolved in 3.10 |
 | TD-21 | Logs: no rotation, no structure, mixed locations — **audit part resolved in 3.5** | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
 | TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
@@ -172,6 +172,8 @@
 
 ### TD-20 — Document engine has no automated tests (S2)
 - **Fix:** fixture documents (small PDF/DOCX/PPTX/XLSX generated in tests), parser unit tests, path-escape and zip-bomb tests, context-builder tests.
+
+> **Resolution (task 3.10, 2026-12-17):** `tests/document_fixtures.py` generates the four formats (no binary samples in the repository); `tests/unit/test_document_parsers.py` (32), `tests/security/test_document_inputs.py` (31), `tests/unit/test_document_context.py` (25). Two defects found and fixed: (1) text in a document, a sheet name or a file name could forge `<!-- source_page: N -->` markers, so the context builder cited pages that do not exist — `build_markdown` now neutralises `<!--` / `-->`; (2) a 400 on upload showed the absolute storage path from PyMuPDF's message — paths inside the storage root are now replaced with `<file>`. Confirmed sound: the ZIP guard (a member that understates its size is cut at that size and fails its CRC), archive member names never become paths, uploads leave no temporary files. Not changed: hidden sheets reach the model (warning only).
 
 ### TD-21 — Logs: no rotation, no structure, mixed locations (S3)
 - **Verified:** `logs/` plus root-level `*.log`; plain-text logging; append-only files.

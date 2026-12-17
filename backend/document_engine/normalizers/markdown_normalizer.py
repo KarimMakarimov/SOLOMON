@@ -4,6 +4,19 @@ from pathlib import Path
 from document_engine.models import ParsedDocument
 
 
+def _neutralize_comments(text: str) -> str:
+    """Keep document text from opening or closing HTML comments.
+
+    The Markdown carries its structure in comments (``<!-- source_page: N -->``
+    and the header). Text from the document, a sheet or slide label or the
+    file name must not be able to forge or close one, or the context builder
+    would cite pages that do not exist (roadmap 3.10). The entities still
+    render as ``<!--`` / ``-->`` in a Markdown viewer.
+    """
+
+    return text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+
+
 def build_markdown(
     document: ParsedDocument,
     document_id: str,
@@ -19,6 +32,10 @@ def build_markdown(
     relative_assets = Path(
         os.path.relpath(assets_path, markdown_path.parent)
     ).as_posix()
+
+    original_filename = _neutralize_comments(
+        original_filename.replace("\n", " ").replace("\r", " ")
+    )
 
     lines = [
         f"<!-- document_id: {document_id} -->",
@@ -44,7 +61,7 @@ def build_markdown(
     ])
 
     for unit in document.pages:
-        content = unit.markdown.strip()
+        content = _neutralize_comments(unit.markdown.strip())
 
         if str(assets_path) in content:
             content = content.replace(
@@ -62,7 +79,7 @@ def build_markdown(
         else:
             label = unit.source_label or "Content"
 
-            safe_label = (
+            safe_label = _neutralize_comments(
                 label.replace("\n", " ")
                 .replace("\r", " ")
             )
@@ -88,7 +105,7 @@ def build_markdown(
         ])
 
         for warning in document.warnings:
-            lines.append(f"- {warning}")
+            lines.append(f"- {_neutralize_comments(warning)}")
 
     return "\n".join(lines).strip() + "\n"
 
