@@ -147,7 +147,7 @@ def _from_row(row: tuple) -> ApprovalRequest:
 
 
 class PostgresApprovalStore:
-    """Table ``approvals`` (created by ``init_approvals_db.py``)."""
+    """Table ``approvals`` (created by ``migrations/0001_baseline.sql``)."""
 
     def __init__(self, connect=None) -> None:
         if connect is None:

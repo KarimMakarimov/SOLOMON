@@ -106,10 +106,8 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
-| `database.py` | 31 | `get_connection()` — new psycopg connection per call, config from `.env` | Implemented |
-| `init_db.py` | 53 | Creates `conversations`, `messages`, `memories` | Implemented |
-| `init_documents_db.py` | 81 | Creates `documents` | Implemented |
-| `init_approvals_db.py` | 45 | Creates `approvals` (task 3.4) | Implemented |
+| `database.py` | ~120 | `get_connection()` (pooled while the API runs, else a direct connection), `connect_direct()`, `start()`/`stop()` for the lifespan; credentials from `.env` | Tested |
+| `migrations/` | ~300 | Schema migrations (task 3.8): `0001_baseline.sql` + runner (`schema_migrations`, checksums, advisory lock, adoption of the pre-migration database); CLI `python -m migrations status\|apply` | Tested |
 | `document_engine/` | ~1900 | Upload, parsing, Markdown normalisation, storage, context building | Implemented |
 | `document_agent/excel/` | ~1460 | Workbook generation, design system, validation, model-facing tools | Tested |
 | `tests/smoke_test.py` | 76 | Excel engine end-to-end (create → LibreOffice recalc → validate) | Passing |
@@ -136,6 +134,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_API_TOKEN_FILE` | `$XDG_RUNTIME_DIR/solomon/api-token`, else `~/.local/state/solomon/api-token` |
 | `SOLOMON_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | `logs/` |
+| `SOLOMON_DB_POOL_MIN_SIZE` / `SOLOMON_DB_POOL_MAX_SIZE` / `SOLOMON_DB_POOL_TIMEOUT_S` | `1` / `10` / `10` s |
 
 The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`) stay in `launcher.py` (ADR-001). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
 
@@ -298,7 +297,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (826 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file |
+| pytest (846 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -309,7 +308,7 @@ Markers: `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires
 
 ## 4. Database (PostgreSQL, verified live)
 
-No migration framework. Schema created by `init_db.py`, `init_documents_db.py` and `init_approvals_db.py` (`CREATE TABLE IF NOT EXISTS`).
+Database `solomon_db`, role `solomon_user` (renamed from `jarvis_db`/`jarvis_user` in task 3.8; owner decision). Schema managed by migrations (task 3.8, owner decision: numbered SQL files and an own runner instead of Alembic): `backend/migrations/NNNN_name.sql`, applied in order, each in its own transaction, recorded in `schema_migrations` (version, name, SHA-256, `adopted`, time). The API applies pending migrations at start-up before it opens the pool and issues the token (owner decision); a failure stops start-up and is audited (`database_start_failed`); `audit_started` records the result. A recorded file that was edited later, or a recorded version the code does not know, stops the run. The pre-migration database (created by the removed `init_*.py` scripts) is adopted only if its catalog equals `0001_baseline.sql` built in a rolled-back temporary schema; otherwise nothing is changed. Concurrent runs are serialised by an advisory lock. By hand: `python -m migrations status` / `apply` (from `backend/`).
 
 | Table | Rows (audit) | Columns | Used by code |
 |---|---|---|---|
@@ -321,7 +320,7 @@ No migration framework. Schema created by `init_db.py`, `init_documents_db.py` a
 
 Observation: `storage/documents/` contains files for **2** document IDs while the table has **1** row — one orphaned set of files.
 
-Every DB call opens a new connection (no pool). Installed extensions: `plpgsql` only.
+Connections: `psycopg_pool.ConnectionPool` while the API runs (task 3.8; 1–10 connections, checked before use, re-opened after a PostgreSQL restart, wait ≤ 10 s); scripts and tests without the lifespan open direct connections. Installed extensions: `plpgsql` only.
 
 ---
 
@@ -389,5 +388,4 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 Migrated on 2026-12-17 (branch `chore/rename-solomon`): environment variables (aliases removed), logger names, FastAPI title, `/health` `application`, system prompt, Excel design-system name, launcher messages, Flutter package/binary/application ID/classes/window title, tests and the desktop entry. Remaining on purpose:
 
-- PostgreSQL database `jarvis_db` and its role — renamed in task 3.8 (migrations), owner decision;
 - historical text: commit messages, benchmark reports, log files, Excel manifests created before the rename, and mentions of the old path `~/JARVIS/` in this document.

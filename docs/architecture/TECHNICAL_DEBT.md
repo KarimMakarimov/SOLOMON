@@ -25,7 +25,7 @@
 | TD-08 | Configuration scattered and hard-coded — **backend and launcher resolved in 3.1** (Flutter base URL pending) | S2 | Config | 2–4 |
 | TD-09 | HTTP API has no authentication / CSRF protection — **resolved in 3.6** | S2 (suspected S1) | Security | 3 |
 | TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | ✅ resolved in 3.7 |
-| TD-11 | No database migrations; unused `memories` table | S2 | DB | 3, 7 |
+| TD-11 | No database migrations; unused `memories` table | S2 | DB | ✅ migrations in 3.8; `memories` still unused |
 | TD-12 | Orphaned document files; no delete path | S2 | Documents | 3 |
 | TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
 | TD-14 | Launcher is not a runtime manager | S2 | Runtime | 4 |
@@ -33,7 +33,7 @@
 | TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
-| TD-19 | Legacy JARVIS naming | S3 | Naming | ✅ resolved (except DB name, 3.8) |
+| TD-19 | Legacy JARVIS naming | S3 | Naming | ✅ resolved (DB renamed in 3.8) |
 | TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
 | TD-21 | Logs: no rotation, no structure, mixed locations — **audit part resolved in 3.5** | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
@@ -129,6 +129,8 @@
 - **Verified:** schema created by two ad-hoc scripts; `memories` has 0 rows and no code references.
 - **Fix:** adopt a migration tool (e.g., Alembic with raw SQL, or numbered SQL files with a version table); baseline migration = current live schema.
 
+> **Resolution (task 3.8, 2026-12-17):** numbered SQL files and an own runner (`backend/migrations/`, owner decision: no Alembic). `0001_baseline.sql` equals the live schema (verified: the live dump matched the three init scripts; a test builds the baseline in a temporary schema and compares the catalog with `public`). The live database was adopted without changes; the `init_*.py` scripts are removed. Migrations run at API start-up (owner decision). A `psycopg_pool` connection pool replaced one connection per call (owner decision). The database and role were renamed to `solomon_db`/`solomon_user` (TD-19). `memories` is still unused and kept in the baseline; dropping it would be its own migration.
+
 ### TD-12 — Orphaned document files; no delete path (S2)
 - **Verified:** 2 document directories on disk vs 1 DB row. There is no `DELETE /documents/{id}`.
 - **Impact:** storage leaks; no user control over data.
@@ -164,7 +166,7 @@
 - **Verified:** ~100 occurrences in 20 tracked files (see `CURRENT_ARCHITECTURE.md` §8).
 - **Fix:** staged migration with backward-compatible environment variable aliases (see `REFACTOR_ROADMAP.md`).
 
-> **Resolution (2026-12-17, branch `chore/rename-solomon`):** all code, tests, docs, the Flutter package/binary and the desktop entry use SOLOMON; the `JARVIS_*` variable aliases are removed. Left: the PostgreSQL database `jarvis_db` and its role, renamed with migrations in task 3.8 (owner decision).
+> **Resolution (2026-12-17, branch `chore/rename-solomon`):** all code, tests, docs, the Flutter package/binary and the desktop entry use SOLOMON; the `JARVIS_*` variable aliases are removed. The PostgreSQL database and role were renamed to `solomon_db`/`solomon_user` in task 3.8.
 
 ### TD-20 — Document engine has no automated tests (S2)
 - **Fix:** fixture documents (small PDF/DOCX/PPTX/XLSX generated in tests), parser unit tests, path-escape and zip-bomb tests, context-builder tests.

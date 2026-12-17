@@ -24,7 +24,7 @@ from agent import (
     ToolStarted,
     run_agent,
 )
-from database import get_connection
+from database import get_connection, start as start_database, stop as stop_database
 from settings import get_settings
 from document_engine.context.document_context_builder import (
     build_document_context,
@@ -58,14 +58,25 @@ API_ACCESS = ApiAccess.from_settings(SETTINGS)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Write the audit trail to <log dir>/audit.jsonl while the server runs.
+    """Start-up and shutdown of the server.
 
-    Done at start-up rather than import so that tests and scripts importing
-    this module never write to the real log directory.
+    1. Write the audit trail to <log dir>/audit.jsonl. Done here rather than
+       at import so that tests and scripts importing this module never write
+       to the real log directory.
+    2. Apply pending database migrations and open the connection pool
+       (roadmap 3.8); if that fails the server does not start.
+    3. Issue the API token (roadmap 3.6).
     """
 
     audit_file = audit.AuditFile.from_settings(SETTINGS)
     previous = audit.configure(audit_file)
+    try:
+        database_state = start_database(SETTINGS)
+    except Exception as error:
+        logger.exception("Database start-up failed")
+        audit.record("database_start_failed", error=str(error)[:1000])
+        audit.configure(previous)
+        raise
     API_ACCESS.issue()
     audit.record(
         "audit_started",
@@ -75,11 +86,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         tools=TOOL_REGISTRY.names(),
         api_token_file=str(API_ACCESS.token_file),
         allowed_hosts=sorted(API_ACCESS.allowed_hosts),
+        database=database_state,
     )
     try:
         yield
     finally:
         API_ACCESS.revoke()
+        stop_database()
         audit.record("audit_stopped")
         audit.configure(previous)
 
@@ -160,7 +173,7 @@ TOOL_REGISTRY = build_default_registry()
 TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY, permissions=PermissionManager.from_settings())
 
 # Pending approval requests are stored in PostgreSQL (table ``approvals``,
-# created by init_approvals_db.py); waiting happens in this process.
+# created by migrations/0001_baseline.sql); waiting happens in this process.
 APPROVAL_GATE = ApprovalGate(PostgresApprovalStore(), timeout_s=SETTINGS.approval_timeout_s)
 
 # OpenAI-compatible tool declarations sent to the model.

@@ -32,6 +32,9 @@ read by ``database.py``; they are not part of this module.
 | ``audit_backups`` | ``SOLOMON_AUDIT_BACKUPS`` | ``10`` |
 | ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` | ``104857600`` (100 MiB) |
 | ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
+| ``db_pool_min_size`` | ``SOLOMON_DB_POOL_MIN_SIZE`` | ``1`` |
+| ``db_pool_max_size`` | ``SOLOMON_DB_POOL_MAX_SIZE`` | ``10`` (at least the minimum) |
+| ``db_pool_timeout_s`` | ``SOLOMON_DB_POOL_TIMEOUT_S`` | ``10`` (wait for a free connection) |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
 
@@ -93,6 +96,9 @@ class Settings:
     audit_backups: int
     max_document_bytes: int
     log_dir: Path
+    db_pool_min_size: int = 1
+    db_pool_max_size: int = 10
+    db_pool_timeout_s: int = 10
     medium_risk_policy: str = "ask"
     high_risk_policy: str = "ask"
     deny_tools: tuple[str, ...] = ()
@@ -218,6 +224,13 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     api_host = read.host("API_HOST", "127.0.0.1")
     api_port = read.integer("API_PORT", 8001, minimum=1, maximum=65535)
     storage_root = read.path("STORAGE_ROOT", PROJECT_ROOT / "storage")
+    db_pool_min_size = read.integer("DB_POOL_MIN_SIZE", 1, minimum=1, maximum=50)
+    db_pool_max_size = read.integer("DB_POOL_MAX_SIZE", max(10, db_pool_min_size), minimum=1, maximum=100)
+    if db_pool_max_size < db_pool_min_size:
+        raise SettingsError(
+            f"SOLOMON_DB_POOL_MAX_SIZE ({db_pool_max_size}) must be at least "
+            f"SOLOMON_DB_POOL_MIN_SIZE ({db_pool_min_size})."
+        )
 
     return Settings(
         llama_host=llama_host,
@@ -245,6 +258,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             "MAX_DOCUMENT_BYTES", 100 * 1024 * 1024, minimum=1, maximum=10 * 1024**3
         ),
         log_dir=read.path("LOG_DIR", PROJECT_ROOT / "logs"),
+        db_pool_min_size=db_pool_min_size,
+        db_pool_max_size=db_pool_max_size,
+        db_pool_timeout_s=read.integer("DB_POOL_TIMEOUT_S", 10, minimum=1, maximum=300),
         medium_risk_policy=read.choice("MEDIUM_RISK_POLICY", "ask", ("allow", "ask", "deny")),
         high_risk_policy=read.choice("HIGH_RISK_POLICY", "ask", ("ask", "deny")),
         deny_tools=read.names("DENY_TOOLS"),

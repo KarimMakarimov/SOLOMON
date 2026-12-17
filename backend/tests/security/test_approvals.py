@@ -338,23 +338,23 @@ def test_audit_carries_approval(executor, audit_records):
 
 
 # ---------------------------------------------------------------------------
-# PostgreSQL store (needs the table from init_approvals_db.py; rolled back)
+# PostgreSQL store (needs the migrated database; rolled back)
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def pg_store():
     psycopg = pytest.importorskip("psycopg")
-    from database import get_connection
+    from database import connect_direct
 
     try:
-        connection = get_connection()
+        connection = connect_direct()
     except (ValueError, psycopg.Error) as exc:
         pytest.skip(f"PostgreSQL not available: {exc}")
     try:
         exists = connection.execute("SELECT to_regclass('approvals')").fetchone()[0]
         if exists is None:
-            pytest.skip("Table approvals does not exist; run init_approvals_db.py.")
+            pytest.skip("Table approvals does not exist; run: python -m migrations apply")
         yield PostgresApprovalStore(connect=lambda: contextlib.nullcontext(connection))
     finally:
         connection.rollback()

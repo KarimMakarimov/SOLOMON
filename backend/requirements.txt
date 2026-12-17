@@ -16,6 +16,7 @@ openai==3.69.1
 # Database
 psycopg==3.3.10
 psycopg-binary==3.3.10
+psycopg-pool==3.3.4
 
 # Tool argument validation
 jsonschema==4.26.0
