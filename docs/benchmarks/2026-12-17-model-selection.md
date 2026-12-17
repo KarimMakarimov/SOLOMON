@@ -61,7 +61,7 @@ With the exact `launcher.py` command and the FastAPI backend:
 | `/temporary-chat/stream`: area 3.5 × 8 | `tool_start`/`tool_result` events, answer 28.0, no reasoning leak |
 | `/temporary-chat`: create + validate an Excel budget with a SUM total | tools ran and validation passed, **but the workbook was wrong** — see below |
 
-**Finding (TD-24):** the model wrote `=SUM(B2:B4)` in cell A8. The engine puts the title, subtitle and header above the data, so the data rows were 5–7 and the total was 0. There was also no "Total" label. `validate_excel_workbook` reported success because it only checks integrity and error cells, not whether the formulas are semantically correct. The model then told the user the workbook was validated. This is a tool-design gap (row offsets are not explained to the model and validation does not return computed values), not specific to GPT-OSS; Qwen3-8B was not tested on this scenario.
+**Finding (TD-24):** the model wrote `=SUM(B2:B4)` in cell A8. The engine puts the title, subtitle and header above the data, so the data rows were 5–7 and the total was 0. There was also no "Total" label. `validate_excel_workbook` reported success because it only checks integrity and error cells, not whether the formulas are semantically correct. The model then told the user the workbook was validated. This is a tool-design gap (row offsets are not explained to the model and validation does not return computed values), not specific to GPT-OSS; Qwen3-8B was not tested on this scenario. **Fixed in roadmap task 2.6**; see `CURRENT_ARCHITECTURE.md` §3.6.
 
 ## Risks and limits
 

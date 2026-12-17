@@ -86,6 +86,28 @@ def resolve_excel_workbook(workbook_id: str) -> tuple[Path, str] | None:
     return workbook_path, download_name
 
 
+def load_workbook_layouts(workbook_id: str) -> dict[str, dict[str, Any]] | None:
+    """Return the sheet layouts stored at creation, keyed by sheet name.
+
+    Workbooks created before layouts were recorded return None.
+    """
+    resolved = resolve_excel_workbook(workbook_id)
+    if resolved is None:
+        return None
+    manifest_path = resolved[0].parent / "manifest.json"
+    try:
+        layouts = json.loads(manifest_path.read_text(encoding="utf-8")).get("sheet_layouts")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    if not isinstance(layouts, list):
+        return None
+    return {
+        layout["sheet"]: layout
+        for layout in layouts
+        if isinstance(layout, dict) and isinstance(layout.get("sheet"), str)
+    }
+
+
 def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
     _require_keys(arguments, {"file_name", "spec"})
     file_name = _safe_filename(arguments["file_name"])
@@ -111,6 +133,7 @@ def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
             "workbook_id": workbook_id,
             "file_name": file_name,
             "design_system": "JARVIS Studio",
+            "sheet_layouts": creation.get("sheet_layouts", []),
         }
         (workbook_dir / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -129,7 +152,16 @@ def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         "design_system": creation.get("design_system", "JARVIS Studio"),
         "storage": "JARVIS generated Excel library",
         "download_url": f"{api_base}/generated-files/excel/{workbook_id}",
-        "next_step": "Call validate_excel_workbook with this workbook_id before presenting the file as complete.",
+        "sheet_layouts": creation.get("sheet_layouts", []),
+        "layout_note": (
+            "Row numbers are Excel rows (1-based). Row 1 is the title, row 2 the subtitle, "
+            "row 4 the column headers; data starts at row 5. Formulas must reference "
+            "first_data_row..last_data_row from sheet_layouts."
+        ),
+        "next_step": (
+            "Call validate_excel_workbook with this workbook_id, then check that every value "
+            "in formula_cells is what you expect before presenting the file as complete."
+        ),
     }
 
 
@@ -170,7 +202,12 @@ def _tool_validate_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         expected_sheets=expected_sheets,
         minimum_formula_count=minimum_formula_count,
         recalculate=recalculate,
+        layouts=load_workbook_layouts(arguments["workbook_id"]),
     )
+    # Internal filesystem paths are not useful to the model.
+    result.pop("path", None)
+    if isinstance(result.get("recalculation"), dict):
+        result["recalculation"].pop("path", None)
     result["file_name"] = file_name
     result["workbook_id"] = str(uuid.UUID(str(arguments["workbook_id"])))
     result["download_url"] = f"http://127.0.0.1:8001/generated-files/excel/{result['workbook_id']}"
@@ -265,6 +302,11 @@ EXCEL_TOOLS = [
                 "of cell values). Represent formulas explicitly as {\"formula\": \"=...\", "
                 "\"cached_value\": 0}. Use row_role='total' on the first cell object for total rows. "
                 "Never invent missing business data; use clearly labelled assumptions where needed. "
+                "LAYOUT: every sheet has the title in row 1, the subtitle in row 2 and column headers "
+                "in row 4; the first data row is row 5. For totals, prefer the sheet field "
+                "totals={\"label\": \"Total\", \"columns\": {\"<header>\": \"sum\"}} "
+                "(sum, average, min, max, count): the tool then writes correct formulas itself. "
+                "If you write formulas by hand, reference rows using sheet_layouts from the result. "
                 "The tool chooses the storage path; do not supply a path. After creation, validate the workbook."
             ),
             "parameters": {
@@ -279,7 +321,7 @@ EXCEL_TOOLS = [
                         "description": (
                             "Workbook specification. Top-level fields: title, subject, author, and sheets. "
                             "Each sheet: name, title, subtitle, columns, rows, autofilter, freeze_rows, "
-                            "freeze_cols, validations, conditional_formats, and charts. Each column: "
+                            "freeze_cols, totals, validations, conditional_formats, and charts. Each column: "
                             "header, width, type (e.g. currency, percentage, date, number), role "
                             "(e.g. label, input, formula, total). Rows are arrays of scalar values or "
                             "cell objects such as {\"formula\": \"=SUM(B5:B10)\", \"cached_value\": 0}."
@@ -311,7 +353,7 @@ EXCEL_TOOLS = [
         "type": "function",
         "function": {
             "name": "validate_excel_workbook",
-            "description": "Validate a previously generated Excel workbook. Recalculate formulas through LibreOffice Calc by default, then inspect workbook integrity, sheet names, formula count, and calculated error cells. Run this before claiming the workbook is complete.",
+            "description": "Validate a previously generated Excel workbook. Recalculate formulas through LibreOffice Calc by default, then inspect workbook integrity, sheet names, formula count, calculated error cells, and formula semantics (aggregates over header rows or non-numeric cells fail). Returns formula_cells with each formula's calculated value: check them against the expected numbers. Run this before claiming the workbook is complete; if status is not 'passed', fix the workbook or tell the user what is wrong.",
             "parameters": {
                 "type": "object",
                 "properties": {

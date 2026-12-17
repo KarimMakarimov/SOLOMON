@@ -38,7 +38,7 @@
 | TD-21 | Logs: no rotation, no structure, mixed locations | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
 | TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
-| TD-24 | Excel tools let semantically wrong formulas pass validation | S1 | Excel / Agent | 2–5 |
+| TD-24 | Excel tools let semantically wrong formulas pass validation — **resolved in 2.6** | S1 | Excel / Agent | 2–5 |
 | TD-25 | llama-server runs without API key and with permissive CORS | S2 | Security / Runtime | 3–4 |
 
 ---
@@ -169,6 +169,8 @@
 - **Verified (2026-12-17, GPT-OSS-20B e2e):** asked for a budget with a SUM total, the model wrote `=SUM(B2:B4)` in A8. Data rows were 5–7 because the engine adds title, subtitle and header rows above the data. The total was 0 and there was no label. `validate_excel_workbook` returned success because it checks only integrity, formula count and error cells. The model then told the user the workbook was validated.
 - **Impact:** violates "never claim success without verifying the result"; users can receive wrong numbers.
 - **Fix options:** document the row layout in the tool description and return it from `create_excel_workbook`; support column-relative totals (e.g. a `total` row role that generates the formula); return computed values of formula cells from validation so the model can check them; evaluation scenarios for Excel correctness.
+
+> **Resolution (task 2.6, 2026-12-17):** layouts returned and documented to the model; engine `totals`; validation fails aggregates over header rows or non-numeric cells, warns on misplaced totals and returns formula values; malformed cells, sheet settings written as rows and `null` fields handled. Regression tests reproduce the original `=SUM(B2:B4)` case. Remaining: the model rarely uses `totals` and sometimes places a total under the label column (warned, not blocked). Track in the Phase 9 evaluation set.
 
 ### TD-25 — llama-server runs without API key and with permissive CORS (S2)
 - **Verified:** llama-server logs `no API key is set and CORS allows all origins`. It binds to 127.0.0.1.

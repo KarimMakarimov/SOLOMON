@@ -13,6 +13,8 @@ import uuid
 
 from openpyxl import load_workbook
 
+from .formula_checks import analyse_formulas
+
 ERROR_TOKENS = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!")
 
 
@@ -224,12 +226,19 @@ def validate_workbook(
     expected_sheets: list[str] | None = None,
     minimum_formula_count: int = 0,
     recalculate: bool = False,
+    layouts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Check XLSX integrity, sheet structure and formulas.
 
     Set ``recalculate=True`` to recalculate using LibreOffice before the final
     inspection. Without that option this function performs structural checks
     only and clearly reports that formula results were not recalculated.
+
+    Formula semantics are always checked (see ``formula_checks``): aggregates
+    over title/header rows or over cells without numbers fail validation, and
+    every formula's value is returned in ``formula_cells``. ``layouts`` maps
+    sheet names to the Excel engine's sheet layout and enables the
+    header-row check.
     """
     target = Path(path).expanduser().resolve()
     errors: list[str] = []
@@ -256,7 +265,7 @@ def validate_workbook(
 
     try:
         workbook = load_workbook(target, data_only=False, read_only=False)
-        values_workbook = load_workbook(target, data_only=True, read_only=True) if recalculate else None
+        values_workbook = load_workbook(target, data_only=True)
     except Exception as exc:
         return {"status": "failed", "path": str(target), "errors": [f"Could not open workbook: {exc}"], "warnings": []}
 
@@ -273,7 +282,7 @@ def validate_workbook(
     for worksheet in workbook.worksheets:
         if worksheet.max_row < 1 or worksheet.max_column < 1:
             warnings.append(f"Worksheet {worksheet.title!r} appears empty.")
-        values_ws = values_workbook[worksheet.title] if values_workbook else None
+        values_ws = values_workbook[worksheet.title] if recalculate else None
         for row in worksheet.iter_rows():
             for cell in row:
                 value = cell.value
@@ -291,6 +300,10 @@ def validate_workbook(
                             error_cells.append(f"{worksheet.title}!{cell.coordinate} calculated to {calculated_value}")
                 elif isinstance(value, str) and value in ERROR_TOKENS:
                     error_cells.append(f"{worksheet.title}!{cell.coordinate} contains {value}")
+
+    formula_analysis = analyse_formulas(workbook, values_workbook, layouts)
+    errors.extend(f"Formula check: {issue}" for issue in formula_analysis["issues"])
+    warnings.extend(f"Formula placement: {item}" for item in formula_analysis["warnings"])
 
     if formula_count < minimum_formula_count:
         errors.append(f"Expected at least {minimum_formula_count} formulas, found {formula_count}.")
@@ -315,6 +328,13 @@ def validate_workbook(
         "libreoffice_available": bool(libreoffice),
         "errors": errors,
         "warnings": warnings,
+        "formula_cells": formula_analysis["formula_cells"],
+        "formula_cells_truncated": formula_analysis["formula_cells_truncated"],
+        "formula_values_source": (
+            "recalculated by LibreOffice"
+            if recalculation is not None and recalculation.get("status") == "recalculated"
+            else "cached values written at creation (not recalculated)"
+        ),
     }
     if recalculation is not None:
         result["recalculation"] = recalculation

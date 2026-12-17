@@ -70,3 +70,43 @@ def test_legacy_smoke_test_script():
     from tests.smoke_test import main
 
     main()
+
+
+BUDGET_ROWS = [["Motors", 500], ["Sensors", 300], ["Controllers", 700]]
+BUDGET_COLUMNS = [{"header": "Item"}, {"header": "Cost", "type": "currency"}]
+
+
+def test_engine_totals_recalculate_correctly(executor, excel_output_root):
+    spec = {"sheets": [{
+        "name": "Costs",
+        "columns": BUDGET_COLUMNS,
+        "rows": BUDGET_ROWS,
+        "totals": {"label": "Total", "columns": {"Cost": "sum"}},
+    }]}
+    created = executor.execute("create_excel_workbook", {"file_name": "Budget", "spec": spec})
+    assert created.ok, created.error
+
+    validated = executor.execute("validate_excel_workbook", {"workbook_id": created.result["workbook_id"]})
+    assert validated.ok, validated.error
+    assert validated.result["status"] == "passed", validated.result["errors"]
+    assert validated.result["formula_values_source"] == "recalculated by LibreOffice"
+    assert validated.result["formula_cells"] == [
+        {"cell": "Costs!B8", "formula": "=SUM(B5:B7)", "value": 1500}
+    ]
+
+
+def test_wrong_total_fails_after_recalculation(executor, excel_output_root):
+    """TD-24 regression with real recalculation: the model's =SUM(B2:B4)."""
+
+    spec = {"sheets": [{
+        "name": "Costs",
+        "columns": BUDGET_COLUMNS,
+        "rows": BUDGET_ROWS + [[{"formula": "=SUM(B2:B4)", "cached_value": 1500}]],
+    }]}
+    created = executor.execute("create_excel_workbook", {"file_name": "Budget", "spec": spec})
+    validated = executor.execute("validate_excel_workbook", {"workbook_id": created.result["workbook_id"]})
+
+    assert validated.result["status"] == "failed"
+    # The model's optimistic cached value is replaced by the real result.
+    assert validated.result["formula_cells"][0]["value"] == 0
+    assert any("title/header area" in error for error in validated.result["errors"])

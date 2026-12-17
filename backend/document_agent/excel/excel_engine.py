@@ -9,6 +9,7 @@ from typing import Any
 import re
 
 import xlsxwriter
+from xlsxwriter.utility import xl_col_to_name
 
 from .design_system import build_formats, resolve_format
 
@@ -16,6 +17,26 @@ MAX_SHEETS = 25
 MAX_COLUMNS = 100
 MAX_ROWS_PER_SHEET = 50_000
 _FORBIDDEN_SHEET_CHARS = re.compile(r"[\\/*?:\[\]]")
+
+# Fixed sheet layout produced by _add_sheet (Excel 1-based row numbers).
+TITLE_ROW = 1
+SUBTITLE_ROW = 2
+HEADER_ROW = 4
+FIRST_DATA_ROW = 5
+
+# Sheet fields that a model sometimes writes as text rows ("autofilter:true").
+_SHEET_FIELD_AS_ROW = re.compile(
+    r'^\s*"?(autofilter|freeze_rows|freeze_cols|freeze_first_column|totals|validations|'
+    r'conditional_formats|charts|row_role|columns|rows|body_row_height)"?\s*:',
+)
+
+TOTAL_FUNCTIONS = {
+    "sum": "SUM",
+    "average": "AVERAGE",
+    "min": "MIN",
+    "max": "MAX",
+    "count": "COUNT",
+}
 
 
 def _validate_sheet_name(name: str) -> None:
@@ -37,7 +58,14 @@ def _safe_write_cell(
     """Write data safely; formulas must be explicitly represented as objects."""
     cell_spec = cell_spec or {}
 
-    if isinstance(value, dict) and ("formula" in value or "value" in value):
+    if isinstance(value, dict):
+        if "formula" not in value and "value" not in value:
+            # Writing str(dict) would put raw JSON into the sheet.
+            keys = ", ".join(sorted(str(key) for key in value)) or "none"
+            raise ValueError(
+                f"Cell object at row {row_index + 1}, column {col_index + 1} needs a "
+                f"'value' or 'formula' key (got keys: {keys})."
+            )
         cell_spec = {**cell_spec, **value}
         value = cell_spec.get("value")
 
@@ -226,7 +254,11 @@ def _add_sheet(
     workbook: Any,
     formats: dict[str, Any],
     sheet_spec: dict[str, Any],
-) -> None:
+) -> dict[str, Any]:
+    """Write one sheet and return its layout (Excel 1-based rows)."""
+
+    # Models often send null for optional fields; null means "not provided".
+    sheet_spec = _drop_nulls(sheet_spec)
     name = str(sheet_spec.get("name", "Sheet"))
     _validate_sheet_name(name)
 
@@ -255,6 +287,18 @@ def _add_sheet(
         row_values if isinstance(row_values, list) else [row_values]
         for row_values in rows
     ]
+
+    for row_number, row_values in enumerate(rows, start=1):
+        filled = [cell for cell in row_values if cell not in (None, "")]
+        if (
+            len(filled) == 1
+            and isinstance(filled[0], str)
+            and _SHEET_FIELD_AS_ROW.match(filled[0])
+        ):
+            raise ValueError(
+                f"Row {row_number} in sheet {name!r} looks like a sheet setting "
+                f"({filled[0][:60]!r}); set it as a field of the sheet object, not as a row."
+            )
 
     # Determine the widest row in the sheet.
     widest_row = max(
@@ -390,6 +434,17 @@ def _add_sheet(
 
     last_data_row = header_row + len(rows)
 
+    totals_row_number = _write_totals_row(
+        worksheet,
+        workbook,
+        formats,
+        sheet_spec,
+        columns,
+        rows,
+        header_row,
+        name,
+    )
+
     if sheet_spec.get("autofilter", True) and rows:
         worksheet.autofilter(
             header_row,
@@ -504,6 +559,147 @@ def _add_sheet(
     if sheet_spec.get("freeze_first_column", False):
         worksheet.freeze_panes(freeze_rows, 1)
 
+    return {
+        "sheet": name,
+        "title_row": TITLE_ROW,
+        "subtitle_row": SUBTITLE_ROW,
+        "header_row": header_row + 1,
+        "first_data_row": header_row + 2 if rows else None,
+        "last_data_row": last_data_row + 1 if rows else None,
+        "totals_row": totals_row_number,
+        "columns": [
+            {"letter": xl_col_to_name(index), "header": str(column["header"])}
+            for index, column in enumerate(columns)
+        ],
+    }
+
+
+def _drop_nulls(spec: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in spec.items() if value is not None}
+
+
+def _numeric_constant(value: Any) -> float | None:
+    """Return a plain number written by the spec, or None for anything else."""
+
+    if isinstance(value, dict):
+        if "formula" in value:
+            return None
+        value = value.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _write_totals_row(
+    worksheet: Any,
+    workbook: Any,
+    formats: dict[str, Any],
+    sheet_spec: dict[str, Any],
+    columns: list[dict[str, Any]],
+    rows: list[list[Any]],
+    header_row: int,
+    sheet_name: str,
+) -> int | None:
+    """Append an engine-generated totals row; return its 1-based row number.
+
+    Spec: ``"totals": {"label": "Total", "columns": {"Cost": "sum"}}``.
+    Columns are referenced by header text or column letter. The engine
+    writes formulas over exactly the data rows, so the ranges are always
+    correct regardless of the title/header layout.
+    """
+
+    totals = sheet_spec.get("totals")
+    if totals is None:
+        return None
+    if not isinstance(totals, dict):
+        raise ValueError(f"Sheet {sheet_name!r}: 'totals' must be an object.")
+    if not rows:
+        raise ValueError(f"Sheet {sheet_name!r}: 'totals' needs at least one data row.")
+    if any(
+        row and isinstance(row[0], dict) and row[0].get("row_role") == "total"
+        for row in rows
+    ):
+        raise ValueError(
+            f"Sheet {sheet_name!r}: use either 'totals' or a manual row_role='total' row, not both."
+        )
+
+    requested = totals.get("columns")
+    if not isinstance(requested, dict) or not requested:
+        raise ValueError(
+            f"Sheet {sheet_name!r}: 'totals.columns' must map column headers to "
+            f"one of {sorted(TOTAL_FUNCTIONS)}."
+        )
+
+    by_header = {str(column["header"]): index for index, column in enumerate(columns)}
+    by_letter = {xl_col_to_name(index): index for index in range(len(columns))}
+
+    aggregates: dict[int, str] = {}
+    for key, function in requested.items():
+        index = by_header.get(str(key), by_letter.get(str(key).upper()))
+        if index is None:
+            raise ValueError(
+                f"Sheet {sheet_name!r}: totals column {key!r} does not match any header "
+                f"({', '.join(by_header)})."
+            )
+        function_name = TOTAL_FUNCTIONS.get(str(function).lower())
+        if function_name is None:
+            raise ValueError(
+                f"Sheet {sheet_name!r}: unsupported totals function {function!r}; "
+                f"use one of {sorted(TOTAL_FUNCTIONS)}."
+            )
+        aggregates[index] = function_name
+
+    first_row = header_row + 2  # 1-based first data row
+    last_row = header_row + 1 + len(rows)  # 1-based last data row
+    row_index = header_row + 1 + len(rows)  # 0-based totals row
+    worksheet.set_row(row_index, float(sheet_spec.get("body_row_height", 21)))
+
+    label = str(totals.get("label", "Total"))
+    for col_index, column in enumerate(columns):
+        cell_format = resolve_format(
+            formats, column, {"role": "total"}, alternate_row=False, workbook=workbook
+        )
+        function_name = aggregates.get(col_index)
+
+        if function_name is None:
+            text = label if col_index == 0 else None
+            if text is None:
+                worksheet.write_blank(row_index, col_index, None, cell_format)
+            else:
+                worksheet.write_string(row_index, col_index, text, cell_format)
+            continue
+
+        letter = xl_col_to_name(col_index)
+        numbers = [
+            number
+            for row in rows
+            if col_index < len(row)
+            for number in [_numeric_constant(row[col_index])]
+            if number is not None
+        ]
+        cached: float | int = 0
+        if numbers:
+            if function_name == "SUM":
+                cached = sum(numbers)
+            elif function_name == "AVERAGE":
+                cached = sum(numbers) / len(numbers)
+            elif function_name == "MIN":
+                cached = min(numbers)
+            elif function_name == "MAX":
+                cached = max(numbers)
+        if function_name == "COUNT":
+            cached = len(numbers)
+
+        worksheet.write_formula(
+            row_index,
+            col_index,
+            f"={function_name}({letter}{first_row}:{letter}{last_row})",
+            cell_format,
+            cached,
+        )
+
+    return row_index + 1
+
 
 def create_workbook_from_spec(
     spec: dict[str, Any],
@@ -531,6 +727,7 @@ def create_workbook_from_spec(
 
     if not isinstance(spec, dict):
         raise TypeError("Workbook spec must be a dictionary.")
+    spec = _drop_nulls(spec)
 
     sheets = spec.get("sheets")
 
@@ -572,9 +769,12 @@ def create_workbook_from_spec(
 
     formats = build_formats(workbook)
 
+    layouts = []
     try:
         for sheet_spec in sheets:
-            _add_sheet(workbook, formats, sheet_spec)
+            if not isinstance(sheet_spec, dict):
+                raise ValueError("Every sheet must be an object.")
+            layouts.append(_add_sheet(workbook, formats, sheet_spec))
     finally:
         workbook.close()
 
@@ -587,4 +787,5 @@ def create_workbook_from_spec(
             str(sheet["name"]) for sheet in sheets
         ],
         "design_system": "JARVIS Studio",
+        "sheet_layouts": layouts,
     }

@@ -35,7 +35,7 @@ ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done
 | 2.3 | Unify the agent loop: one event-producing core, streaming and non-streaming adapters. | Both endpoints produce identical final text on a recorded fake-LLM transcript; SSE event contract unchanged for the UI. | TD-03 |
 | 2.4 | Fake LLM test double (scripted tool calls) for deterministic integration tests. | Agent loop integration tests run without llama-server. | TD-06 |
 | 2.5 | Remove obsolete tracked scripts (`main.py`, `install_excel_tools.py`, `test_chart.py`) — **requires approval**. | Nothing imports them; tests pass. | TD-18 |
-| 2.6 | Excel correctness (TD-24): expose the row layout to the model, generate totals from a row role, return computed formula values from validation; add a regression test for the SUM-offset case. | The e2e budget scenario produces a correct, labelled total; validation output lets the model detect a wrong total. |
+| 2.6 ✅ | *(Done 2026-12-17: 39 new tests; e2e budget scenario 4/4 correct totals with GPT-OSS-20B.)* Excel correctness (TD-24): expose the row layout to the model, generate totals from a row role, return computed formula values from validation; add a regression test for the SUM-offset case. | The e2e budget scenario produces a correct, labelled total; validation output lets the model detect a wrong total. |
 
 ## Phase 3 — Security foundation
 

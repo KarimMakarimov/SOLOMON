@@ -3,7 +3,7 @@
 > Status: audit snapshot, 2026-12-17 (commit `c971d21`, branch `main`).
 > Updated 2026-12-17 for roadmap task 2.1 (unified tool registry, pytest, requirements) — see §3.4 and §3.7 —
 > and for ADR-001 (canonical model GPT-OSS-20B) — see §1 and `docs/benchmarks/2026-12-17-model-selection.md` —
-> and for task 2.2 (enforced tool time budgets) — see §3.4.
+> and for task 2.2 (enforced tool time budgets) — see §3.4 — and task 2.6 (Excel correctness) — see §3.6.
 > Source: read-only inspection of the repository, the running machine, PostgreSQL and service logs.
 > This document describes what **exists**, not what is planned. See `TARGET_ARCHITECTURE.md` for the plan.
 
@@ -233,13 +233,20 @@ Status: **Implemented**, no automated tests. No delete endpoint. `processing_sta
 - `validator.py` — copies the workbook to a temp dir, starts a dedicated headless LibreOffice with a throw-away profile, recalculates via UNO (`calculateAll()`, timeout 120 s), checks formula count unchanged, then replaces the original; inspects sheet names, formula count, error cells.
 - `tools.py` — model-facing wrappers; output path chosen by the tool (UUID directory), never by the model; spec size ≤ 750 KB; download URL hard-coded as `http://127.0.0.1:8001/...`.
 
-Status: **Tested** (both smoke tests pass; LibreOffice recalculation produces the expected value 4100).
+Correctness features (task 2.6, fixes TD-24):
+
+- **Fixed layout, reported to the model:** row 1 title, row 2 subtitle, row 4 headers, data from row 5. `create_excel_workbook` returns `sheet_layouts` (`header_row`, `first_data_row`, `last_data_row`, `totals_row`, column letters) and stores them in `manifest.json`. The tool description states the layout.
+- **Engine-generated totals:** sheet field `totals: {"label": "Total", "columns": {"<header or letter>": "sum|average|min|max|count"}}` appends a labelled row whose formulas cover exactly the data rows (cached values computed by the engine). It cannot be combined with a manual `row_role: "total"` row.
+- **Formula semantics in validation** (`formula_checks.py`): aggregates (SUM, AVERAGE, MIN, MAX, ...) whose range starts in the title/header area, or which contain no numeric cells, **fail** validation. A column total written in another column, e.g. under the labels, produces a **warning**. Validation returns `formula_cells` (formula and value; recalculated by LibreOffice or marked as cached) so the model can check the numbers. Internal file paths are no longer returned to the model.
+- **Input guards:** a cell object without `value`/`formula` is rejected instead of being written as raw JSON. A row that contains only a sheet setting (e.g. `"autofilter:true"`) is rejected. `null` in optional spec fields means "not provided" (previously `'NoneType' object is not iterable`).
+
+Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke tests pass). E2E with GPT-OSS-20B, budget scenario: after the fixes, 4 of 4 runs produced the correct total 1500 with no tool errors. Remaining model-quality issues are covered by checks rather than prevented: one run put the formula in the label column and got a placement warning. In another run the model wrote sheet settings as rows; that run happened before the guard was added.
 
 ### 3.7 Tests
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (108 tests, ~5 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script |
+| pytest (147 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
