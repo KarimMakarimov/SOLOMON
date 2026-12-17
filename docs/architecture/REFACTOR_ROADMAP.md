@@ -22,7 +22,7 @@
 
 ## Phase 1 — Architecture audit ✅ (this document set)
 
-Outstanding: **ADR-001 — canonical model** (user decision; see Phase 4.1).
+ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done early, see 4.1).
 
 ---
 
@@ -35,6 +35,7 @@ Outstanding: **ADR-001 — canonical model** (user decision; see Phase 4.1).
 | 2.3 | Unify the agent loop: one event-producing core, streaming and non-streaming adapters. | Both endpoints produce identical final text on a recorded fake-LLM transcript; SSE event contract unchanged for the UI. | TD-03 |
 | 2.4 | Fake LLM test double (scripted tool calls) for deterministic integration tests. | Agent loop integration tests run without llama-server. | TD-06 |
 | 2.5 | Remove obsolete tracked scripts (`main.py`, `install_excel_tools.py`, `test_chart.py`) — **requires approval**. | Nothing imports them; tests pass. | TD-18 |
+| 2.6 | Excel correctness (TD-24): expose the row layout to the model, generate totals from a row role, return computed formula values from validation; add a regression test for the SUM-offset case. | The e2e budget scenario produces a correct, labelled total; validation output lets the model detect a wrong total. |
 
 ## Phase 3 — Security foundation
 
@@ -55,7 +56,7 @@ Outstanding: **ADR-001 — canonical model** (user decision; see Phase 4.1).
 
 | Task | Description | Acceptance criteria | Debt |
 |---|---|---|---|
-| 4.1 | **Model benchmark script** (load time, RSS, VRAM, swap, prompt/gen tok/s, tool-call success on a fixed prompt set) for Qwen3-8B, Qwen3.5-9B, GPT-OSS-20B at several `-ngl`/ctx values. Results recorded; ADR-001 decided with the user. | Reproducible report in `docs/benchmarks/`. | TD-07 |
+| 4.1 ✅ | *(Done 2026-12-17 ahead of schedule: `scripts/benchmark_llm.py`, report `docs/benchmarks/2026-12-17-model-selection.md`, launcher switched to GPT-OSS-20B.)* **Model benchmark script** (load time, RSS, VRAM, swap, prompt/gen tok/s, tool-call success on a fixed prompt set) for Qwen3-8B, Qwen3.5-9B, GPT-OSS-20B at several `-ngl`/ctx values. Results recorded; ADR-001 decided with the user. | Reproducible report in `docs/benchmarks/`. | TD-07 |
 | 4.2 | Runtime Manager replacing `launcher.py` logic: config validation, resource checks, PostgreSQL check, model identity check, ordered start, health waits, graceful reverse shutdown. | Startup sequence from the master plan; failure of any step stops cleanly with a diagnostic. | TD-14 |
 | 4.3 | Restart policy with back-off; log rotation; `solomon doctor` diagnostics. | Killing llama-server triggers bounded restart; diagnostics report all components. | TD-14, TD-21 |
 | 4.4 | LLM Gateway with concurrency limit and typed errors. | Parallel requests serialised; model-down returns `MODEL_UNAVAILABLE`. | TD-13, TD-15 |

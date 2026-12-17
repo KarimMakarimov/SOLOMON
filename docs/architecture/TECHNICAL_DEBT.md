@@ -21,7 +21,7 @@
 | TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
 | TD-06 | No dependency manifest and no test framework — **resolved in 2.1** (no CI yet) | S1 | Build / QA | 2 |
-| TD-07 | Model configuration diverges from documentation | S1 | Runtime | 4 |
+| TD-07 | Model configuration diverges from documentation — **resolved** (ADR-001) | S1 | Runtime | 4 |
 | TD-08 | Configuration scattered and hard-coded | S2 | Config | 2–4 |
 | TD-09 | HTTP API has no authentication / CSRF protection | S2 (suspected S1) | Security | 3 |
 | TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | 3 |
@@ -38,6 +38,8 @@
 | TD-21 | Logs: no rotation, no structure, mixed locations | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
 | TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
+| TD-24 | Excel tools let semantically wrong formulas pass validation | S1 | Excel / Agent | 2–5 |
+| TD-25 | llama-server runs without API key and with permissive CORS | S2 | Security / Runtime | 3–4 |
 
 ---
 
@@ -88,6 +90,8 @@
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.
 - **Impact:** decisions are based on wrong assumptions; GPT-OSS-20B on 15 GiB RAM + 6 GiB VRAM is untested and memory-tight.
 - **Fix:** user decision on canonical model; reproducible benchmark script (load time, RSS, VRAM, prompt/gen tok/s, tool-call accuracy) before any change.
+
+> **Resolution (2026-12-17):** owner chose GPT-OSS-20B; benchmarked with `scripts/benchmark_llm.py`; `launcher.py` switched to `--fit on`, ctx 8192. Report: `docs/benchmarks/2026-12-17-model-selection.md`.
 
 ### TD-08 — Configuration scattered and hard-coded (S2)
 - **Verified:** ports/URLs/paths hard-coded in `launcher.py`, `api.py` (default model URL), `excel/tools.py` (`http://127.0.0.1:8001` in three places), `frontend/lib/main.dart`, `frontend/lib/documents_api.dart`. Storage roots computed independently in three modules.
@@ -158,6 +162,16 @@
 - **Impact:** any SOLOMON process started from a terminal (launcher, uvicorn, tests) imports from a foreign package tree; behaviour can differ from a desktop launch.
 - **Mitigation in place:** `backend/run_tests.sh` unsets `PYTHONPATH` and disables plugin auto-loading.
 - **Fix:** Runtime Manager starts all Python services with a clean, explicit environment (Phase 4.2).
+
+### TD-24 — Excel tools let semantically wrong formulas pass validation (S1)
+- **Verified (2026-12-17, GPT-OSS-20B e2e):** asked for a budget with a SUM total, the model wrote `=SUM(B2:B4)` in A8. Data rows were 5–7 because the engine adds title, subtitle and header rows above the data. The total was 0 and there was no label. `validate_excel_workbook` returned success because it checks only integrity, formula count and error cells. The model then told the user the workbook was validated.
+- **Impact:** violates "never claim success without verifying the result"; users can receive wrong numbers.
+- **Fix options:** document the row layout in the tool description and return it from `create_excel_workbook`; support column-relative totals (e.g. a `total` row role that generates the formula); return computed values of formula cells from validation so the model can check them; evaluation scenarios for Excel correctness.
+
+### TD-25 — llama-server runs without API key and with permissive CORS (S2)
+- **Verified:** llama-server logs `no API key is set and CORS allows all origins`. It binds to 127.0.0.1.
+- **Suspected:** any web page in the user's browser could send requests to the local model (resource use, prompt access). Needs a test.
+- **Fix:** start llama-server with an API key generated per launch by the Runtime Manager (backend passes it in the OpenAI client); restrict CORS.
 
 ---
 

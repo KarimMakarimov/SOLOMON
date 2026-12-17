@@ -1,0 +1,57 @@
+{
+  "name": "gpt-oss-20b-ncmoe14",
+  "timestamp": "2026-12-17T09:11:39+00:00",
+  "model_file": "gpt-oss-20b-MXFP4.gguf",
+  "model_size_mib": 11548,
+  "server_args": [
+    "-ngl",
+    "99",
+    "--n-cpu-moe",
+    "14",
+    "-c",
+    "8192",
+    "-lv",
+    "4"
+  ],
+  "temperature": 0.7,
+  "before": {
+    "mem_available_mib": 13121,
+    "swap_used_mib": 2153,
+    "vram_used_mib": 331
+  },
+  "status": "failed",
+  "error": "RuntimeError: llama-server exited with code 1",
+  "server_log_facts": {
+    "offloaded_layers": "25/25",
+    "n_ctx": "8192",
+    "n_parallel": "4",
+    "general_name": "gpt-oss-20b",
+    "buffers": [
+      [
+        "CPU_Mapped",
+        "134.82 MiB"
+      ],
+      [
+        "CPU_Mapped",
+        "269.65 MiB"
+      ],
+      [
+        "CPU_Mapped",
+        "586.82 MiB"
+      ],
+      [
+        "CUDA0",
+        "5286.76 MiB"
+      ]
+    ],
+    "errors": [
+      "0.01.813.433 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 192.00 MiB on device 0: cudaMalloc failed: out of memory",
+      "0.01.813.435 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CUDA0 buffer of size 201326592",
+      "0.01.817.349 E llama_init_from_model: failed to initialize the context: failed to allocate buffer for kv cache",
+      "0.01.817.353 E cmn  common_init_: failed to create context with model '/home/ingrc/SOLOMON/models/gpt-oss-20b-MXFP4.gguf'",
+      "0.01.817.356 E cmn  common_init_: failed to create context with model '/home/ingrc/SOLOMON/models/gpt-oss-20b-MXFP4.gguf'",
+      "0.01.817.360 E srv    load_model: failed to create_context with model '/home/ingrc/SOLOMON/models/gpt-oss-20b-MXFP4.gguf'",
+      "0.01.818.793 E srv  server_run_i: exiting due to model loading error"
+    ]
+  }
+}

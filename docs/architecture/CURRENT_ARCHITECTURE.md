@@ -1,7 +1,8 @@
 # SOLOMON — Current Architecture
 
 > Status: audit snapshot, 2026-12-17 (commit `c971d21`, branch `main`).
-> Updated 2026-12-17 for roadmap task 2.1 (unified tool registry, pytest, requirements) — see §3.4 and §3.7.
+> Updated 2026-12-17 for roadmap task 2.1 (unified tool registry, pytest, requirements) — see §3.4 and §3.7 —
+> and for ADR-001 (canonical model GPT-OSS-20B) — see §1 and `docs/benchmarks/2026-12-17-model-selection.md`.
 > Source: read-only inspection of the repository, the running machine, PostgreSQL and service logs.
 > This document describes what **exists**, not what is planned. See `TARGET_ARCHITECTURE.md` for the plan.
 
@@ -35,30 +36,30 @@
 
 | File | Size | Used by code? |
 |---|---|---|
-| `Qwen3-8B-Q4_K_M.gguf` | 5.0 GB | **Yes** — hard-coded in `launcher.py` |
+| `Qwen3-8B-Q4_K_M.gguf` | 5.0 GB | No — used until 2026-12-17, kept for comparison |
 | `Qwen3.5-9B-Q4_K_M.gguf` | 5.8 GB | No (historical `logs/qwen35-server.log`) |
-| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | No — no run logs found |
+| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | **Yes** — canonical model (ADR-001), set in `launcher.py` |
 
-### Baseline discrepancy
+### Model configuration (ADR-001, decided 2026-12-17)
 
-The project blueprint (`docs/SOLOMON_Project_Blueprint_RU.pdf`) documents GPT-OSS-20B, port 8081, context 4096, CPU-only.
-The code actually runs:
+The audit found the code running Qwen3-8B (`-ngl 28`) while the blueprint specified GPT-OSS-20B. The owner confirmed GPT-OSS-20B as the target; after benchmarking, `launcher.py` now runs:
 
-| Parameter | Blueprint | Code (`launcher.py`, `api.py`) |
+| Parameter | Blueprint | Now (`launcher.py`) |
 |---|---|---|
-| Model | GPT-OSS-20B MXFP4 | Qwen3-8B Q4_K_M |
-| llama-server port | 8081 | 8080 |
+| Model | GPT-OSS-20B MXFP4 | **GPT-OSS-20B MXFP4** |
+| llama-server port | 8081 | 8080 (unchanged; see benchmark report) |
 | Context size | 4096 | 8192 |
-| GPU offload | none (CPU) | `-ngl 28` (28 of 37 layers) |
+| GPU placement | none (CPU) | `--fit on`: 25/25 layers on GPU, MoE experts of 19 layers in RAM, ~1.1 GiB VRAM kept free |
 
-**Open decision:** which model is canonical. No configuration change will be made without benchmarking.
+### Measured performance (`docs/benchmarks/2026-12-17-model-selection.md`)
 
-### Observed performance (log samples, not a benchmark)
-
-| Model | Config | Prompt eval | Generation | Source |
+| Model / config | Prompt eval (2k tokens) | Generation | Tool tests | VRAM |
 |---|---|---|---|---|
-| Qwen3-8B Q4_K_M | `-ngl 28`, ctx 8192 | ~1220 tok/s (1323 tokens) | ~19.7 tok/s | `logs/llama-server.log`, 2 samples |
-| Qwen3.5-9B Q4_K_M | unknown | ~390–750 tok/s | ~12.5 tok/s | `logs/qwen35-server.log` |
+| GPT-OSS-20B `--fit on` (current) | 688 tok/s | 31 tok/s | 5/5 | 4.7 GiB |
+| GPT-OSS-20B CPU only | 474 tok/s | 14–17 tok/s | 5/5 | 0.7 GiB |
+| Qwen3-8B `-ngl 28` (previous) | 1166 tok/s | 19–21 tok/s | 5/5 | 4.9 GiB |
+
+Cold load of GPT-OSS-20B: ~60 s; warm: ~10 s. Server RSS ~11.5 GiB (memory-mapped experts).
 
 `llama-ngl24/28/32.log` and `llama-startup.log` in the repository root are **failed** model loads from the obsolete path `~/JARVIS/models/` and contain no performance data.
 
@@ -68,7 +69,7 @@ The code actually runs:
 
 ```
 launcher.py (foreground, Python stdlib only)
- ├── llama-server   127.0.0.1:8080   Qwen3-8B, -ngl 28, -c 8192     cwd ~/Projects/llama.cpp
+ ├── llama-server   127.0.0.1:8080   GPT-OSS-20B, --fit on, -c 8192  cwd ~/Projects/llama.cpp
  ├── uvicorn api:app 127.0.0.1:8001  FastAPI backend               cwd backend/
  └── jarvis_app     Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
 
@@ -190,7 +191,7 @@ Behaviour:
 
 Not yet present: timeout **enforcement** (declared only; task 2.2), cancellation, approval gates (3.4), persistent audit storage (3.5).
 
-Verified end-to-end on 2026-12-17 with Qwen3-8B (`-ngl 28`, ctx 8192): `POST /temporary-chat` produced correct `calculate_average` (13.375) and `celsius_to_fahrenheit` (98.6 °F) calls in one round with audit records; `POST /temporary-chat/stream` emitted `tool_start` / `tool_result` for `calculate_area` (28.0).
+Verified end-to-end on 2026-12-17 with Qwen3-8B (`-ngl 28`, ctx 8192) and again after the switch with GPT-OSS-20B (`--fit on`, ctx 8192): `POST /temporary-chat` produced correct `calculate_average` (13.375) and `celsius_to_fahrenheit` (98.6 °F) calls in one round with audit records; `POST /temporary-chat/stream` emitted `tool_start` / `tool_result` for `calculate_area` (28.0).
 
 **Adding a tool:** write a handler `def handler(arguments: dict) -> JSON-serialisable`, raise `ValueError` for invalid input; declare a `ToolSpec` with an object schema (`additionalProperties: false`), risk level, permissions and timeout; add it to `build_default_registry()`; add unit tests.
 

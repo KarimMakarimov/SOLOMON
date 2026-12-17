@@ -1,0 +1,153 @@
+{
+  "name": "qwen3-8b-current",
+  "timestamp": "2026-12-17T09:13:28+00:00",
+  "model_file": "Qwen3-8B-Q4_K_M.gguf",
+  "model_size_mib": 4794,
+  "server_args": [
+    "-ngl",
+    "28",
+    "-c",
+    "8192",
+    "-lv",
+    "4"
+  ],
+  "temperature": 0.7,
+  "before": {
+    "mem_available_mib": 13100,
+    "swap_used_mib": 2119,
+    "vram_used_mib": 340
+  },
+  "load_s": 15.0,
+  "speed": [
+    {
+      "case": "short_prompt",
+      "wall_s": 21.0,
+      "prompt_tokens": 23,
+      "completion_tokens": 433,
+      "prompt_tps": 119.6,
+      "generation_tps": 20.8,
+      "has_reasoning": true,
+      "answer_chars": 996
+    },
+    {
+      "case": "long_prompt",
+      "wall_s": 28.93,
+      "prompt_tokens": 2074,
+      "completion_tokens": 512,
+      "prompt_tps": 1166.0,
+      "generation_tps": 18.8,
+      "has_reasoning": true,
+      "answer_chars": 1092
+    }
+  ],
+  "tools": [
+    {
+      "case": "average",
+      "expected_tool": "calculate_average",
+      "called_tool": "calculate_average",
+      "tool_call_count": 1,
+      "arguments": {
+        "values": [
+          12,
+          7.5,
+          30,
+          4
+        ]
+      },
+      "passed": true,
+      "wall_s": 10.82,
+      "completion_tokens": 201,
+      "content_preview": ""
+    },
+    {
+      "case": "area",
+      "expected_tool": "calculate_area",
+      "called_tool": "calculate_area",
+      "tool_call_count": 1,
+      "arguments": {
+        "width": 3.5,
+        "height": 8
+      },
+      "passed": true,
+      "wall_s": 5.68,
+      "completion_tokens": 113,
+      "content_preview": ""
+    },
+    {
+      "case": "temperature_ru",
+      "expected_tool": "celsius_to_fahrenheit",
+      "called_tool": "celsius_to_fahrenheit",
+      "tool_call_count": 1,
+      "arguments": {
+        "celsius": 37
+      },
+      "passed": true,
+      "wall_s": 6.54,
+      "completion_tokens": 133,
+      "content_preview": ""
+    },
+    {
+      "case": "no_tool",
+      "expected_tool": null,
+      "called_tool": null,
+      "tool_call_count": 0,
+      "arguments": null,
+      "passed": true,
+      "wall_s": 7.47,
+      "completion_tokens": 150,
+      "content_preview": "The capital of France is Paris."
+    },
+    {
+      "case": "excel",
+      "expected_tool": "create_excel_workbook",
+      "called_tool": "create_excel_workbook",
+      "tool_call_count": 1,
+      "arguments": "<omitted>",
+      "passed": true,
+      "wall_s": 30.59,
+      "completion_tokens": 617,
+      "content_preview": ""
+    }
+  ],
+  "tool_accuracy": "5/5",
+  "after": {
+    "server_rss_mib": 2482,
+    "mem_available_mib": 11850,
+    "swap_used_mib": 2044,
+    "vram_used_mib": 4906
+  },
+  "status": "ok",
+  "server_log_facts": {
+    "offloaded_layers": "28/37",
+    "n_ctx": "8192",
+    "n_parallel": "4",
+    "general_name": "Qwen3 8B Awq Compatible Instruct",
+    "buffers": [
+      [
+        "CPU",
+        "288.00 MiB"
+      ],
+      [
+        "CPU_Mapped",
+        "1332.67 MiB"
+      ],
+      [
+        "CUDA0",
+        "136.13 MiB"
+      ],
+      [
+        "CUDA0",
+        "3456.52 MiB"
+      ],
+      [
+        "CUDA0",
+        "864.00 MiB"
+      ],
+      [
+        "CUDA_Host",
+        "40.14 MiB"
+      ]
+    ],
+    "errors": []
+  }
+}

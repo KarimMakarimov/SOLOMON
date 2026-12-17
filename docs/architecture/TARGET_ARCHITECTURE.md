@@ -81,7 +81,7 @@ Each subsystem lists: responsibility, interface (sketch), failure handling.
 - **Responsibility:** the only component that talks to `llama-server`.
 - **Interface:** `complete(messages, tools, sampling_profile) -> ModelTurn`, `stream(...)`, `count_tokens(text)`, `health()`, `model_info()`.
 - **Policy:** concurrency semaphore (default 1); timeouts; sampling profiles (`tool_selection`, `answer`) chosen by evaluation.
-- **Model choice:** decided by benchmark (see roadmap Phase 4). Candidates on disk: Qwen3-8B Q4_K_M (currently used), Qwen3.5-9B Q4_K_M, GPT-OSS-20B MXFP4.
+- **Model choice:** GPT-OSS-20B MXFP4 (ADR-001, decided 2026-12-17; `docs/benchmarks/2026-12-17-model-selection.md`). GPU placement by llama.cpp `--fit on`. Re-evaluate with the Phase 9 evaluation set.
 
 ### 3.5 Tool Registry and Executor
 ```python
@@ -211,7 +211,7 @@ Moves happen incrementally with import shims; no big-bang restructuring.
 
 | ID | Decision | Input needed |
 |---|---|---|
-| ADR-001 | Canonical local model and llama-server parameters | User preference + benchmark |
+| ADR-001 | Canonical local model and llama-server parameters | **Decided 2026-12-17:** GPT-OSS-20B, `--fit on`, ctx 8192 |
 | ADR-002 | Migration tool (Alembic vs. plain SQL files) | Team preference |
 | ADR-003 | Vector store (pgvector vs. alternative) | Install feasibility, benchmark |
 | ADR-004 | Search provider for Internet Engine | Privacy, cost, availability |

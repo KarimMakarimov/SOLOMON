@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent
 LLAMA_DIR = Path.home() / "Projects" / "llama.cpp"
 LLAMA_SERVER = LLAMA_DIR / "build" / "bin" / "llama-server"
 
-MODEL = ROOT / "models" / "Qwen3-8B-Q4_K_M.gguf"
+# Canonical local model (ADR-001, docs/benchmarks/2026-12-17-model-selection.md).
+MODEL = ROOT / "models" / "gpt-oss-20b-MXFP4.gguf"
 
 BACKEND = ROOT / "backend"
 PYTHON = BACKEND / ".venv" / "bin" / "python"
@@ -43,10 +44,14 @@ API_PORT = 8001
 LLAMA_URL = f"http://127.0.0.1:{LLAMA_PORT}/v1/models"
 API_URL = f"http://127.0.0.1:{API_PORT}/health"
 
+# GPU/CPU placement is left to llama.cpp's memory fitting (--fit, default on):
+# all 25 layers go to the GPU and the MoE expert weights that do not fit stay
+# in system RAM, keeping about 1 GiB of VRAM free. Fixed placements were
+# benchmarked: --n-cpu-moe 24 is slower, --n-cpu-moe 14 runs out of VRAM.
 LLAMA_COMMAND = [
     str(LLAMA_SERVER),
     "-m", str(MODEL),
-    "-ngl", "28",
+    "--fit", "on",
     "-c", "8192",
     "--host", "127.0.0.1",
     "--port", str(LLAMA_PORT),

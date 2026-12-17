@@ -1,0 +1,121 @@
+{
+  "name": "gpt-oss-20b-fit-auto",
+  "timestamp": "2026-12-17T09:07:33+00:00",
+  "model_file": "gpt-oss-20b-MXFP4.gguf",
+  "model_size_mib": 11548,
+  "server_args": [
+    "-c",
+    "8192"
+  ],
+  "temperature": 0.7,
+  "before": {
+    "mem_available_mib": 11594,
+    "swap_used_mib": 771,
+    "vram_used_mib": 335
+  },
+  "load_s": 60.5,
+  "speed": [
+    {
+      "case": "short_prompt",
+      "wall_s": 12.01,
+      "prompt_tokens": 79,
+      "completion_tokens": 259,
+      "prompt_tps": 28.2,
+      "generation_tps": 28.3,
+      "has_reasoning": true,
+      "answer_chars": 1026
+    },
+    {
+      "case": "long_prompt",
+      "wall_s": 13.33,
+      "prompt_tokens": 1999,
+      "completion_tokens": 311,
+      "prompt_tps": 677.4,
+      "generation_tps": 30.1,
+      "has_reasoning": true,
+      "answer_chars": 990
+    }
+  ],
+  "tools": [
+    {
+      "case": "average",
+      "expected_tool": "calculate_average",
+      "called_tool": "calculate_average",
+      "tool_call_count": 1,
+      "arguments": {
+        "values": [
+          12,
+          7.5,
+          30,
+          4
+        ]
+      },
+      "passed": true,
+      "wall_s": 4.88,
+      "completion_tokens": 89,
+      "content_preview": ""
+    },
+    {
+      "case": "area",
+      "expected_tool": "calculate_area",
+      "called_tool": "calculate_area",
+      "tool_call_count": 1,
+      "arguments": {
+        "width": 3.5,
+        "height": 8
+      },
+      "passed": true,
+      "wall_s": 1.59,
+      "completion_tokens": 39,
+      "content_preview": ""
+    },
+    {
+      "case": "temperature_ru",
+      "expected_tool": "celsius_to_fahrenheit",
+      "called_tool": "celsius_to_fahrenheit",
+      "tool_call_count": 1,
+      "arguments": {
+        "celsius": 37
+      },
+      "passed": true,
+      "wall_s": 2.88,
+      "completion_tokens": 77,
+      "content_preview": ""
+    },
+    {
+      "case": "no_tool",
+      "expected_tool": null,
+      "called_tool": null,
+      "tool_call_count": 0,
+      "arguments": null,
+      "passed": true,
+      "wall_s": 1.45,
+      "completion_tokens": 37,
+      "content_preview": "Paris"
+    },
+    {
+      "case": "excel",
+      "expected_tool": "create_excel_workbook",
+      "called_tool": "create_excel_workbook",
+      "tool_call_count": 1,
+      "arguments": "<omitted>",
+      "passed": true,
+      "wall_s": 14.8,
+      "completion_tokens": 436,
+      "content_preview": ""
+    }
+  ],
+  "tool_accuracy": "5/5",
+  "after": {
+    "server_rss_mib": 10510,
+    "mem_available_mib": 12643,
+    "swap_used_mib": 2408,
+    "vram_used_mib": 4710
+  },
+  "status": "ok",
+  "server_log_facts": {
+    "n_parallel": "4",
+    "buffers": [],
+    "errors": []
+  }
+}

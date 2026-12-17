@@ -1,0 +1,163 @@
+{
+  "name": "gpt-oss-20b-ncmoe24",
+  "timestamp": "2026-12-17T09:10:44+00:00",
+  "model_file": "gpt-oss-20b-MXFP4.gguf",
+  "model_size_mib": 11548,
+  "server_args": [
+    "-ngl",
+    "99",
+    "--n-cpu-moe",
+    "24",
+    "-c",
+    "8192",
+    "-lv",
+    "4"
+  ],
+  "temperature": 0.7,
+  "before": {
+    "mem_available_mib": 12934,
+    "swap_used_mib": 2069,
+    "vram_used_mib": 336
+  },
+  "load_s": 3.0,
+  "speed": [
+    {
+      "case": "short_prompt",
+      "wall_s": 14.64,
+      "prompt_tokens": 79,
+      "completion_tokens": 359,
+      "prompt_tps": 69.7,
+      "generation_tps": 26.5,
+      "has_reasoning": true,
+      "answer_chars": 934
+    },
+    {
+      "case": "long_prompt",
+      "wall_s": 17.95,
+      "prompt_tokens": 1999,
+      "completion_tokens": 385,
+      "prompt_tps": 527.0,
+      "generation_tps": 27.2,
+      "has_reasoning": true,
+      "answer_chars": 926
+    }
+  ],
+  "tools": [
+    {
+      "case": "average",
+      "expected_tool": "calculate_average",
+      "called_tool": "calculate_average",
+      "tool_call_count": 1,
+      "arguments": {
+        "values": [
+          12,
+          7.5,
+          30,
+          4
+        ]
+      },
+      "passed": true,
+      "wall_s": 4.43,
+      "completion_tokens": 42,
+      "content_preview": ""
+    },
+    {
+      "case": "area",
+      "expected_tool": "calculate_area",
+      "called_tool": "calculate_area",
+      "tool_call_count": 1,
+      "arguments": {
+        "width": 3.5,
+        "height": 8
+      },
+      "passed": true,
+      "wall_s": 2.77,
+      "completion_tokens": 65,
+      "content_preview": ""
+    },
+    {
+      "case": "temperature_ru",
+      "expected_tool": "celsius_to_fahrenheit",
+      "called_tool": "celsius_to_fahrenheit",
+      "tool_call_count": 1,
+      "arguments": {
+        "celsius": 37
+      },
+      "passed": true,
+      "wall_s": 1.79,
+      "completion_tokens": 38,
+      "content_preview": ""
+    },
+    {
+      "case": "no_tool",
+      "expected_tool": null,
+      "called_tool": null,
+      "tool_call_count": 0,
+      "arguments": null,
+      "passed": true,
+      "wall_s": 1.72,
+      "completion_tokens": 37,
+      "content_preview": "Paris"
+    },
+    {
+      "case": "excel",
+      "expected_tool": "create_excel_workbook",
+      "called_tool": "create_excel_workbook",
+      "tool_call_count": 1,
+      "arguments": "<omitted>",
+      "passed": true,
+      "wall_s": 7.68,
+      "completion_tokens": 195,
+      "content_preview": ""
+    }
+  ],
+  "tool_accuracy": "5/5",
+  "after": {
+    "server_rss_mib": 11716,
+    "mem_available_mib": 12393,
+    "swap_used_mib": 2153,
+    "vram_used_mib": 2159
+  },
+  "status": "ok",
+  "server_log_facts": {
+    "offloaded_layers": "25/25",
+    "n_ctx": "8192",
+    "n_parallel": "4",
+    "general_name": "gpt-oss-20b",
+    "buffers": [
+      [
+        "CPU_Mapped",
+        "134.82 MiB"
+      ],
+      [
+        "CPU_Mapped",
+        "269.65 MiB"
+      ],
+      [
+        "CPU_Mapped",
+        "586.82 MiB"
+      ],
+      [
+        "CUDA0",
+        "1242.03 MiB"
+      ],
+      [
+        "CUDA0",
+        "192.00 MiB"
+      ],
+      [
+        "CUDA0",
+        "230.25 MiB"
+      ],
+      [
+        "CUDA0",
+        "24.00 MiB"
+      ],
+      [
+        "CUDA_Host",
+        "31.67 MiB"
+      ]
+    ],
+    "errors": []
+  }
+}
