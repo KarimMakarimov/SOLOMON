@@ -1,0 +1,174 @@
+"""The controlled tool-calling agent loop, shared by every endpoint.
+
+``run_agent`` asks the model for a turn, runs the requested tools through
+``execute_tool`` and feeds the results back, until the model answers without
+tool calls. It yields typed events (``agent.events``) and raises on failure;
+the caller decides how to present both.
+
+Rules:
+
+* at most ``max_rounds`` tool-use rounds, plus one round reserved for the
+  answer; tool calls in that last round are refused with
+  ``ROUND_LIMIT_REPLY``;
+* at most ``max_tool_calls`` tool executions per run; further calls get a
+  limit error as their result, which the model sees;
+* the final answer is all assistant text of every round, in order; text of
+  the reserved last round is held back until it is known to be an answer;
+* an empty (whitespace-only) last round is an ``EmptyModelResponse``, even if
+  earlier rounds had text;
+* a tool call without an id gets ``jarvis_tool_<round index>_<call index>``
+  once, used in the transcript, for execution and in events;
+* the open model turn is always closed, also when the consumer stops early
+  (``GeneratorExit``).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable, Generator
+from typing import Any
+
+from .events import (
+    AgentEvent,
+    AgentFinished,
+    RoundFinished,
+    RoundStarted,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+)
+from .model import ChatModel, ModelTurn
+
+
+logger = logging.getLogger("jarvis.agent")
+
+ROUND_LIMIT_REPLY = (
+    "I've reached the maximum number of tool-use rounds "
+    "for this request. Please split the task into smaller steps."
+)
+TOOL_LIMIT_ERROR = "The maximum number of tool calls for this request was reached."
+
+ExecuteTool = Callable[..., str]
+
+
+class EmptyModelResponse(RuntimeError):
+    """The model ended without tool calls and without answer text."""
+
+
+def run_agent(
+    messages: list[dict[str, Any]],
+    *,
+    model: ChatModel,
+    execute_tool: ExecuteTool,
+    max_rounds: int,
+    max_tool_calls: int,
+) -> Generator[AgentEvent, None, None]:
+    """Run the loop over ``messages`` (extended in place with the transcript).
+
+    ``execute_tool(tool_call, call_id=...)`` receives an OpenAI-style tool call
+    dict and returns the JSON string for the model.
+    """
+
+    answer_parts: list[str] = []
+    executed_tool_calls = 0
+    turn: ModelTurn | None = None
+
+    try:
+        for round_index in range(max_rounds + 1):
+            round_number = round_index + 1
+            answer_round = round_index >= max_rounds
+
+            yield RoundStarted(round_number)
+            logger.info("Starting agent round %s", round_number)
+            turn = model.open_turn(messages)
+
+            round_text: list[str] = []
+            for piece in turn:
+                round_text.append(piece)
+                if not answer_round:
+                    answer_parts.append(piece)
+                    yield TextDelta(piece, round_number)
+
+            turn.close()
+            tool_calls = turn.tool_calls
+            turn = None
+
+            if not tool_calls:
+                if answer_round:
+                    for piece in round_text:
+                        answer_parts.append(piece)
+                        yield TextDelta(piece, round_number)
+                if not "".join(round_text).strip():
+                    raise EmptyModelResponse("The model returned an empty response.")
+                yield AgentFinished("".join(answer_parts))
+                return
+
+            if answer_round:
+                logger.warning(
+                    "Maximum tool-use rounds reached (%s). "
+                    "Rejecting %s additional tool call(s).",
+                    max_rounds,
+                    len(tool_calls),
+                )
+                answer_parts.append(ROUND_LIMIT_REPLY)
+                yield TextDelta(ROUND_LIMIT_REPLY, round_number)
+                yield AgentFinished("".join(answer_parts), hit_round_limit=True)
+                return
+
+            calls = [
+                (call.id or f"jarvis_tool_{round_index}_{position}", call)
+                for position, call in enumerate(tool_calls)
+            ]
+            messages.append({
+                "role": "assistant",
+                "content": "".join(round_text) or None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.arguments},
+                    }
+                    for call_id, call in calls
+                ],
+            })
+
+            for call_id, call in calls:
+                yield ToolStarted(call_id, call.name, call.arguments, round_number)
+
+                if executed_tool_calls >= max_tool_calls:
+                    content = json.dumps({"ok": False, "error": TOOL_LIMIT_ERROR})
+                else:
+                    content = execute_tool(
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": call.name, "arguments": call.arguments},
+                        },
+                        call_id=call_id,
+                    )
+                    executed_tool_calls += 1
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": call.name,
+                    "content": content,
+                })
+                yield ToolFinished(call_id, call.name, content, round_number)
+
+            logger.info(
+                "Agent round %s completed; tool calls executed: %s",
+                round_number,
+                executed_tool_calls,
+            )
+            yield RoundFinished(round_number)
+
+        raise RuntimeError("Unexpected agent loop termination.")  # pragma: no cover
+
+    finally:
+        if turn is not None:
+            try:
+                turn.close()
+            except Exception:
+                logger.warning("Could not close model stream")

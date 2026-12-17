@@ -99,7 +99,8 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 
 | Path | Lines | Responsibility | Status |
 |---|---|---|---|
-| `api.py` | ~990 | FastAPI app, system prompt, two agent loops, chat endpoints, Excel download endpoint; uses `tools/` | Implemented |
+| `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
+| `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -140,21 +141,37 @@ Optional environment variables read by code: `JARVIS_MODEL_BASE_URL` (default `h
 
 No authentication, no CORS policy, no rate limiting. The server binds to `127.0.0.1` only. All handlers are synchronous (run in the Starlette thread pool).
 
-### 3.3 Agent loop (`api.py`)
+### 3.3 Agent loop (`agent/`, adapters in `api.py`)
 
 ```
 request → load last 20 DB messages (or client-supplied history, max 20)
         → optional document context (selected document_ids, max 5)
         → [system prompt] + history; document excerpts appended to the last user message
-        → loop up to 25 rounds (+1 final round):
+        → agent.run_agent(): up to 25 rounds (+1 round reserved for the answer):
               chat.completions(tools=TOOLS, tool_choice="auto", temperature=0.7)
               no tool_calls → final answer
-              tool_calls    → execute each (global cap 20 per request) → append role=tool messages
+              tool_calls    → execute each via api.execute_tool_call (cap 20 per request) → append role=tool messages
         → save (user, assistant final text) to DB
 ```
 
-- Two separate implementations: `generate_reply()` (non-streaming) and `stream_model_response()` (SSE). Status: **Tested** — golden integration tests on a scripted fake LLM (`tests/integration/test_agent_loop.py`, task 2.4) pin both loops, including their known differences (to be unified in task 2.3).
-- SSE event types: `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`.
+One loop since task 2.3. Status: **Tested** (golden integration tests on a scripted fake LLM, `tests/integration/test_agent_loop.py`; e2e with GPT-OSS-20B).
+
+| Component | File | Responsibility |
+|---|---|---|
+| `run_agent()` | `agent/loop.py` | The loop: rounds, limits, transcript, tool execution; yields events, raises on failure (`EmptyModelResponse`, client errors) |
+| Events | `agent/events.py` | `RoundStarted`, `TextDelta`, `ToolStarted`, `ToolFinished`, `RoundFinished`, `AgentFinished` |
+| `ChatModel`, `BlockingTurn`, `StreamingTurn` | `agent/model.py` | One model turn with `stream=False` / `stream=True`; reassembles streamed tool-call fragments; `reasoning_content` is never read |
+| `generate_reply()` | `api.py` | Non-streaming adapter: returns `AgentFinished.text`; any failure → HTTP 502 |
+| `stream_model_response()` | `api.py` | SSE adapter: maps events to the SSE contract below, saves the exchange via `save_exchange` before `complete`/`done`, logs client disconnects (`GeneratorExit`), closes the model stream in every case |
+
+Loop rules (identical for both endpoints):
+- The final answer is all assistant text of every round, in order (text written next to tool calls is streamed live and kept).
+- Text of the reserved last round is held back until it is known to be an answer; tool calls there are refused with the round-limit message, appended to the earlier text.
+- An empty (whitespace-only) last round is an error, even after earlier text: SSE sends `error` after the tokens already shown, nothing is saved; the non-streaming endpoint returns 502.
+- A tool call without an id gets `jarvis_tool_<round index>_<call index>` once; it is used in the transcript, for `execute_tool_call(call_id=...)` and in SSE events.
+- Before 2.3 the non-streaming loop differed on these four points; the streaming behaviour was kept, with the empty-answer check tightened (approved 2026-12-17).
+
+- SSE event types (contract parsed by `frontend/lib/main.dart`, unchanged): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`.
 - Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
 - No token counting or context budgeting.
 - Model errors are returned as a generic HTTP 502 or an SSE `error` event.
@@ -184,7 +201,7 @@ Package `backend/tools/` (roadmap task 2.1). Status: **Tested**.
 Behaviour:
 
 - `api.TOOLS` (sent to the model) is generated from the registry. Compared with the pre-2.1 declarations, the only change is `additionalProperties: false` on the three calculator schemas (stricter; handlers already rejected extra keys). Excel declarations are byte-identical.
-- `api.execute_tool_call(tool_call, call_id=None)` remains the single entry point for both agent loops and returns the unchanged model payload `{"ok": true, "result": ...}` / `{"ok": false, "error": "..."}`. SSE `tool_result` events are unchanged.
+- `api.execute_tool_call(tool_call, call_id=None)` remains the single entry point for the agent loop and returns the unchanged model payload `{"ok": true, "result": ...}` / `{"ok": false, "error": "..."}`. SSE `tool_result` events are unchanged.
 - Arguments are validated by JSON Schema **and** by the handler's own checks (defence in depth). Schema errors return `INVALID_ARGUMENTS` with a bounded message naming the field.
 - Risk policy: `low` and `medium` run; `high` is refused with `APPROVAL_REQUIRED` until approval gates exist (task 3.4). The executor cannot be configured to auto-allow `high`.
 - Audit: one JSON record per call on logger `solomon.audit` — call ID, tool, registered, risk, permissions, argument **keys only**, ok, error code, duration. Argument values are never logged; rejection warnings log the error code only.
@@ -246,7 +263,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (185 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, both agent loops on a scripted fake LLM |
+| pytest (211 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).

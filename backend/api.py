@@ -2,6 +2,7 @@ import json
 import logging
 import os
 from collections.abc import Generator
+from contextlib import closing
 from typing import Any, Literal
 
 from dotenv import load_dotenv
@@ -11,6 +12,18 @@ from openai import OpenAI
 from pydantic import BaseModel, Field
 
 
+from agent import (
+    AgentEvent,
+    AgentFinished,
+    ChatModel,
+    ModelSettings,
+    RoundFinished,
+    RoundStarted,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+    run_agent,
+)
 from database import get_connection
 from document_engine.context.document_context_builder import (
     build_document_context,
@@ -177,36 +190,27 @@ class TemporaryChatRequest(BaseModel):
 # COMMON UTILITIES
 # ============================================================
 
-def _assistant_tool_calls_message(message: Any) -> dict[str, Any]:
-    """Convert SDK tool calls into the message format expected by chat APIs."""
+def _agent_events(
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool,
+) -> Generator[AgentEvent, None, None]:
+    """Start the shared agent loop on the module's model client and tools.
 
-    calls = []
-    for call in message.tool_calls or []:
-        calls.append({
-            "id": call.id,
-            "type": "function",
-            "function": {
-                "name": call.function.name,
-                "arguments": call.function.arguments,
-            },
-        })
+    ``client`` and ``execute_tool_call`` are looked up at call time so tests
+    can replace them.
+    """
 
-    return {
-        "role": "assistant",
-        "content": message.content or None,
-        "tool_calls": calls,
-    }
-
-
-def _model_completion(messages: list[dict[str, Any]]) -> Any:
-    """Request one non-streaming agent turn from the local model."""
-
-    return client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=messages,
-        tools=TOOLS,
-        tool_choice="auto",
-        temperature=0.7
+    return run_agent(
+        messages,
+        model=ChatModel(
+            client=client,
+            settings=ModelSettings(model=MODEL_NAME, tools=TOOLS, temperature=0.7),
+            stream=stream,
+        ),
+        execute_tool=execute_tool_call,
+        max_rounds=MAX_AGENT_ROUNDS,
+        max_tool_calls=MAX_TOOL_CALLS,
     )
 
 
@@ -264,75 +268,16 @@ def generate_reply(
     history: list[dict[str, Any]],
     document_context: str = "",
 ) -> str:
-    """Run the controlled tool loop and return the final assistant text."""
+    """Run the agent loop without streaming and return the final assistant text."""
 
     messages = _prepare_agent_messages(history, document_context)
-    executed_tool_calls = 0
 
     try:
-        # MAX_AGENT_ROUNDS tool-use rounds + one final response round.
-        for round_number in range(MAX_AGENT_ROUNDS + 1):
-            response = _model_completion(messages)
-            assistant_message = response.choices[0].message
-            tool_calls = assistant_message.tool_calls or []
-
-            # The model provided its final answer.
-            if not tool_calls:
-                reply = assistant_message.content
-                if not reply:
-                    raise RuntimeError("The model returned an empty response.")
-                return reply
-
-            # The final round is reserved for an answer, not tool execution.
-            if round_number >= MAX_AGENT_ROUNDS:
-                logger.warning(
-                    "Maximum tool-use rounds reached (%s). "
-                    "Rejecting %s additional tool call(s).",
-                    MAX_AGENT_ROUNDS,
-                    len(tool_calls),
-                )
-                return (
-                    "I've reached the maximum number of tool-use rounds "
-                    "for this request. Please split the task into smaller steps."
-                )
-
-            messages.append(_assistant_tool_calls_message(assistant_message))
-
-            for tool_call in tool_calls:
-                if executed_tool_calls >= MAX_TOOL_CALLS:
-                    tool_result = json.dumps({
-                        "ok": False,
-                        "error": (
-                            "The maximum number of tool calls "
-                            "for this request was reached."
-                        ),
-                    })
-                else:
-                    tool_result = execute_tool_call(
-                        {
-                            "function": {
-                                "name": tool_call.function.name,
-                                "arguments": tool_call.function.arguments,
-                            }
-                        },
-                        call_id=tool_call.id,
-                    )
-                    executed_tool_calls += 1
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "name": tool_call.function.name,
-                    "content": tool_result,
-                })
-
-            logger.info(
-                "Agent round %s completed; tool calls executed: %s",
-                round_number + 1,
-                executed_tool_calls,
-            )
-
-        raise RuntimeError("Unexpected agent loop termination.")
+        with closing(_agent_events(messages, stream=False)) as events:
+            for event in events:
+                if isinstance(event, AgentFinished):
+                    return event.text
+        raise RuntimeError("The agent finished without an answer.")
 
     except Exception as error:
         logger.exception("Agent response generation failed")
@@ -391,52 +336,16 @@ def make_sse_event(data: dict[str, Any]) -> str:
     return "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
 
 
-def _stream_model_turn(messages: list[dict[str, Any]]):
-    """Open a streaming model turn with the registered tools enabled."""
-
-    return client.chat.completions.create(
-        model=MODEL_NAME,
-        messages=messages,
-        tools=TOOLS,
-        tool_choice="auto",
-        temperature=0.7,
-        stream=True
-    )
-
-
-def _collect_stream_tool_call(
-    tool_calls: dict[int, dict[str, Any]],
-    delta_tool_call: Any,
-) -> None:
-    """Reassemble a tool call whose fields may arrive in multiple chunks."""
-
-    index = delta_tool_call.index
-    if index is None:
-        index = 0
-
-    entry = tool_calls.setdefault(index, {
-        "id": "",
-        "type": "function",
-        "function": {"name": "", "arguments": ""},
-    })
-
-    if delta_tool_call.id:
-        entry["id"] = delta_tool_call.id
-
-    if delta_tool_call.type:
-        entry["type"] = delta_tool_call.type
-
-    function_delta = delta_tool_call.function
-    if function_delta is not None:
-        if function_delta.name:
-            entry["function"]["name"] += function_delta.name
-        if function_delta.arguments:
-            entry["function"]["arguments"] += function_delta.arguments
-
-
 # ============================================================
-# STREAMING AGENT GENERATOR
+# STREAMING AGENT ADAPTER
 # ============================================================
+# SSE contract parsed by frontend/lib/main.dart:
+#   {"type": "agent_status", "status": "thinking" | "checking" | "complete", ...}
+#   {"token": "..."}
+#   {"type": "tool_start", "id", "name", "arguments", "round"}
+#   {"type": "tool_result", "id", "name", "ok", "result", "error", "round"}
+#   {"type": "error", "error": "..."}
+#   {"done": true}
 
 def _safe_event_arguments(raw_arguments: Any) -> Any:
     """Return parsed tool arguments suitable for the UI activity feed."""
@@ -445,6 +354,47 @@ def _safe_event_arguments(raw_arguments: Any) -> Any:
         return parsed if isinstance(parsed, (dict, list, str, int, float, bool)) or parsed is None else str(parsed)
     except (json.JSONDecodeError, TypeError):
         return {"raw": str(raw_arguments)}
+
+
+def _sse_payload(event: AgentEvent) -> dict[str, Any]:
+    """Map an agent event (other than ``AgentFinished``) to its SSE payload."""
+
+    if isinstance(event, RoundStarted):
+        return {
+            "type": "agent_status",
+            "status": "thinking",
+            "message": "Analyzing request",
+            "round": event.round,
+        }
+    if isinstance(event, TextDelta):
+        return {"token": event.text}
+    if isinstance(event, ToolStarted):
+        return {
+            "type": "tool_start",
+            "id": event.call_id,
+            "name": event.name,
+            "arguments": _safe_event_arguments(event.arguments),
+            "round": event.round,
+        }
+    if isinstance(event, ToolFinished):
+        result_payload = event.payload()
+        return {
+            "type": "tool_result",
+            "id": event.call_id,
+            "name": event.name,
+            "ok": result_payload.get("ok") is True,
+            "result": result_payload.get("result"),
+            "error": result_payload.get("error"),
+            "round": event.round,
+        }
+    if isinstance(event, RoundFinished):
+        return {
+            "type": "agent_status",
+            "status": "checking",
+            "message": "Checking tool result",
+            "round": event.round,
+        }
+    raise TypeError(f"Unexpected agent event: {event!r}")
 
 
 def stream_model_response(
@@ -456,174 +406,27 @@ def stream_model_response(
     """Stream assistant text and structured agent/tool activity events."""
 
     messages = _prepare_agent_messages(history, document_context)
-    generated_parts: list[str] = []
-    executed_tool_calls = 0
-    active_stream = None
+    events = _agent_events(messages, stream=True)
 
     try:
-        for round_number in range(MAX_AGENT_ROUNDS + 1):
-            final_response_round = round_number >= MAX_AGENT_ROUNDS
+        for event in events:
+            if not isinstance(event, AgentFinished):
+                yield make_sse_event(_sse_payload(event))
+                continue
 
-            yield make_sse_event({
-                "type": "agent_status",
-                "status": "thinking",
-                "message": "Analyzing request",
-                "round": round_number + 1,
-            })
-            logger.info("Starting streaming agent round %s", round_number + 1)
-            active_stream = _stream_model_turn(messages)
-
-            round_text_parts: list[str] = []
-            streamed_tool_calls: dict[int, dict[str, Any]] = {}
-
-            for chunk in active_stream:
-                if not chunk.choices:
-                    continue
-
-                delta = chunk.choices[0].delta
-                token = delta.content
-
-                if token:
-                    round_text_parts.append(token)
-
-                    if not final_response_round:
-                        generated_parts.append(token)
-                        yield make_sse_event({"token": token})
-
-                for delta_tool_call in (delta.tool_calls or []):
-                    _collect_stream_tool_call(
-                        streamed_tool_calls,
-                        delta_tool_call,
-                    )
-
-            active_stream.close()
-            active_stream = None
-
-            if not streamed_tool_calls:
-                if final_response_round:
-                    for token in round_text_parts:
-                        generated_parts.append(token)
-                        yield make_sse_event({"token": token})
-
-                reply = "".join(generated_parts)
-                if not reply.strip():
-                    raise RuntimeError("The model returned an empty response.")
-
-                if conversation_id is not None:
-                    if user_content is None:
-                        raise RuntimeError("Missing user message for database saving.")
-                    save_exchange(
-                        conversation_id=conversation_id,
-                        user_content=user_content,
-                        assistant_content=reply,
-                    )
-                    logger.info("Conversation %s saved", conversation_id)
-
-                logger.info("Agent streaming completed")
-                yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready"})
-                yield make_sse_event({"done": True})
-                return
-
-            tool_calls = [
-                streamed_tool_calls[index]
-                for index in sorted(streamed_tool_calls)
-            ]
-            if final_response_round:
-                limit_reply = (
-                    "I've reached the maximum number of tool-use rounds "
-                    "for this request. Please split the task into smaller steps."
+            if conversation_id is not None:
+                if user_content is None:
+                    raise RuntimeError("Missing user message for database saving.")
+                save_exchange(
+                    conversation_id=conversation_id,
+                    user_content=user_content,
+                    assistant_content=event.text,
                 )
+                logger.info("Conversation %s saved", conversation_id)
 
-                logger.warning(
-                    "Maximum tool-use rounds reached (%s). "
-                    "Rejecting %s additional tool call(s).",
-                    MAX_AGENT_ROUNDS,
-                    len(tool_calls),
-                )
-
-                generated_parts.append(limit_reply)
-                yield make_sse_event({"token": limit_reply})
-
-                if conversation_id is not None:
-                    if user_content is None:
-                        raise RuntimeError("Missing user message for database saving.")
-
-                    save_exchange(
-                        conversation_id=conversation_id,
-                        user_content=user_content,
-                        assistant_content="".join(generated_parts),
-                    )
-
-                yield make_sse_event({
-                    "type": "agent_status",
-                    "status": "complete",
-                    "message": "Response ready",
-                })
-                yield make_sse_event({"done": True})
-                return
-            messages.append({
-                "role": "assistant",
-                "content": "".join(round_text_parts) or None,
-                "tool_calls": tool_calls,
-            })
-
-            for tool_call in tool_calls:
-                call_id = tool_call["id"] or f"jarvis_tool_{round_number}_{executed_tool_calls}"
-                function_name = tool_call["function"]["name"]
-                arguments = _safe_event_arguments(tool_call["function"].get("arguments", "{}"))
-
-                yield make_sse_event({
-                    "type": "tool_start",
-                    "id": call_id,
-                    "name": function_name,
-                    "arguments": arguments,
-                    "round": round_number + 1,
-                })
-
-                if executed_tool_calls >= MAX_TOOL_CALLS:
-                    tool_result = json.dumps({
-                        "ok": False,
-                        "error": "The maximum number of tool calls for this request was reached.",
-                    })
-                else:
-                    tool_result = execute_tool_call(tool_call, call_id=call_id)
-                    executed_tool_calls += 1
-
-                try:
-                    result_payload = json.loads(tool_result)
-                except json.JSONDecodeError:
-                    result_payload = {"ok": False, "error": "Tool returned an invalid result."}
-
-                yield make_sse_event({
-                    "type": "tool_result",
-                    "id": call_id,
-                    "name": function_name,
-                    "ok": result_payload.get("ok") is True,
-                    "result": result_payload.get("result"),
-                    "error": result_payload.get("error"),
-                    "round": round_number + 1,
-                })
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": function_name,
-                    "content": tool_result,
-                })
-
-            logger.info(
-                "Streaming agent round %s completed; tool calls executed: %s",
-                round_number + 1,
-                executed_tool_calls,
-            )
-            yield make_sse_event({
-                "type": "agent_status",
-                "status": "checking",
-                "message": "Checking tool result",
-                "round": round_number + 1,
-            })
-
-        raise RuntimeError("The agent reached its maximum number of reasoning rounds.")
+            logger.info("Agent streaming completed")
+            yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready"})
+            yield make_sse_event({"done": True})
 
     except GeneratorExit:
         logger.info("Client disconnected from streaming")
@@ -637,11 +440,8 @@ def stream_model_response(
         })
 
     finally:
-        if active_stream is not None:
-            try:
-                active_stream.close()
-            except Exception:
-                logger.warning("Could not close model stream")
+        # Closes the open model stream, also when the client disconnected.
+        events.close()
 
 
 # ============================================================

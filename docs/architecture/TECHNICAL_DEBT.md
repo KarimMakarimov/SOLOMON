@@ -17,7 +17,7 @@
 |---|---|---|---|---|
 | TD-01 | No unified tool registry / executor — **resolved in 2.1** | S1 | Tools | 2 |
 | TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **mostly resolved in 2.1–2.2** (approval gates and persistent audit pending) | S1 | Tools / Security | 2–3 |
-| TD-03 | Duplicated agent loops | S1 | Agent | 2, 5 |
+| TD-03 | Duplicated agent loops — **resolved in 2.3** | S1 | Agent | 2, 5 |
 | TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
 | TD-06 | No dependency manifest and no test framework — **resolved in 2.1** (no CI yet) | S1 | Build / QA | 2 |
@@ -69,6 +69,8 @@
 - **Impact:** fixes applied to one path are missed in the other; the non-streaming path is not used by the UI and is untested.
 - **Fix:** one agent core that emits events; streaming and non-streaming endpoints become adapters.
 
+> **Resolution (task 2.3, 2026-12-17):** `backend/agent/` holds the single loop (`run_agent()` yielding typed events); `generate_reply()` and `stream_model_response()` are adapters. Four divergences (text in tool rounds, whitespace-only answers, empty last round after earlier text, missing tool-call ids) were unified as approved by the owner. Golden tests on a fake LLM (task 2.4) cover both endpoints.
+
 ### TD-04 — No context-window budgeting (S1)
 - **Where:** `api.py` history loading (`LIMIT 20`), `MessageRequest.content` max 20 000 chars, document context up to 14 000 chars, plus 6 tool schemas; llama-server `-c 8192`.
 - **Verified (by arithmetic):** worst case far exceeds 8192 tokens.
@@ -86,7 +88,7 @@
 - **Impact:** environment cannot be reproduced; regressions are not detected.
 - **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
 
-> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 185 after 2.4 with the fake LLM). Remaining: CI.
+> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 211 after 2.3/2.4 with the fake LLM). Remaining: CI.
 
 ### TD-07 — Model configuration diverges from documentation (S1)
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.

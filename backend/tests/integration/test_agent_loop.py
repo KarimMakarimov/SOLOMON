@@ -734,3 +734,178 @@ def test_http_temporary_chat_stream(install, http, tool_calls):
     assert events[-2:] == [COMPLETE, DONE]
     assert text_of(events) == FINAL_AREA
 
+
+# ---------------------------------------------------------------------------
+# Behaviour unified in task 2.3 (approved 2026-12-17)
+#
+# Before 2.3 the two loops differed here:
+#   A/D  text written in tool-call rounds: streamed and saved by SSE, dropped
+#        by generate_reply;
+#   B    a whitespace-only answer was accepted by generate_reply;
+#   B2   text in a tool round followed by an empty final round was a success
+#        in SSE (saving only the preamble);
+#   C    a tool call without an id got different, mismatched ids.
+# Approved rules: the final text is all assistant text of every round; an
+# empty (after strip) final round is an error even after earlier text; a
+# missing id is replaced once by ``jarvis_tool_<round index>_<call index>``
+# and used everywhere.
+# ---------------------------------------------------------------------------
+
+PREAMBLE = "Let me compute. "
+
+
+def preamble_script():
+    return (
+        tool_turn(call("calculate_area", AREA_ARGS, id="call_a"), text=PREAMBLE),
+        reply(FINAL_AREA),
+    )
+
+
+PREAMBLE_TRANSCRIPT = [
+    api.SYSTEM_MESSAGE,
+    *HISTORY,
+    assistant_calls(("call_a", "calculate_area", AREA_ARGS), content=PREAMBLE),
+    tool_message("call_a", "calculate_area", AREA_RESULT),
+]
+
+
+def test_stream_text_in_tool_round_is_part_of_answer(install, saved, tool_calls):
+    fake = install(*preamble_script())
+
+    events = stream_persistent()
+
+    assert events == [
+        thinking(1),
+        *tokens(PREAMBLE),
+        tool_start("call_a", "calculate_area", {"width": 2, "height": 3}, 1),
+        tool_result("call_a", "calculate_area", 1, result={"area": 6, "unit": "square units"}),
+        checking(1),
+        thinking(2),
+        *tokens(FINAL_AREA),
+        COMPLETE,
+        DONE,
+    ]
+    assert saved[0]["assistant_content"] == PREAMBLE + FINAL_AREA
+    assert fake.requests[1].messages == PREAMBLE_TRANSCRIPT
+
+
+def test_blocking_text_in_tool_round_is_part_of_answer(install, saved, tool_calls):
+    fake = install(*preamble_script())
+
+    assert api.generate_reply(HISTORY) == PREAMBLE + FINAL_AREA
+    assert fake.requests[1].messages == PREAMBLE_TRANSCRIPT
+
+
+def test_stream_whitespace_only_answer_is_an_error(install, saved):
+    install(reply("  "))
+
+    assert stream_persistent() == [thinking(1), {"token": "  "}, ERROR]
+    assert saved == []
+
+
+def test_blocking_whitespace_only_answer_is_an_error(install, saved):
+    install(reply("  "))
+
+    with pytest.raises(HTTPException) as excinfo:
+        api.generate_reply(HISTORY)
+    assert excinfo.value.status_code == 502
+
+
+def test_stream_empty_final_round_after_text_is_an_error(install, saved, tool_calls):
+    install(tool_turn(call("calculate_area", AREA_ARGS, id="call_a"), text=PREAMBLE), reply(" "))
+
+    events = stream_persistent()
+
+    assert events == [
+        thinking(1),
+        *tokens(PREAMBLE),
+        tool_start("call_a", "calculate_area", {"width": 2, "height": 3}, 1),
+        tool_result("call_a", "calculate_area", 1, result={"area": 6, "unit": "square units"}),
+        checking(1),
+        thinking(2),
+        {"token": " "},
+        ERROR,
+    ]
+    assert saved == []
+
+
+def test_blocking_empty_final_round_after_text_is_an_error(install, saved, tool_calls):
+    install(tool_turn(call("calculate_area", AREA_ARGS, id="call_a"), text=PREAMBLE), reply(""))
+
+    with pytest.raises(HTTPException) as excinfo:
+        api.generate_reply(HISTORY)
+    assert excinfo.value.status_code == 502
+
+
+def chatty_endless_script():
+    return [
+        tool_turn(call("calculate_area", AREA_ARGS, id=f"call_{n}"), text="Step. ")
+        for n in range(1, 27)
+    ]
+
+
+CHATTY_LIMIT_TEXT = "Step. " * 25 + ROUND_LIMIT_TEXT
+
+
+def test_stream_round_limit_keeps_earlier_text(install, saved, tool_calls):
+    install(*chatty_endless_script())
+
+    events = stream_persistent()
+
+    assert text_of(events) == CHATTY_LIMIT_TEXT
+    # Text of the final, rejected round is never shown.
+    assert events[-4:] == [thinking(26), {"token": ROUND_LIMIT_TEXT}, COMPLETE, DONE]
+    assert saved[0]["assistant_content"] == CHATTY_LIMIT_TEXT
+
+
+def test_blocking_round_limit_keeps_earlier_text(install, saved, tool_calls):
+    install(*chatty_endless_script())
+
+    assert api.generate_reply(HISTORY) == CHATTY_LIMIT_TEXT
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_missing_tool_call_id_gets_one_consistent_fallback(install, saved, tool_calls, streaming):
+    fake = install(
+        tool_turn(call("calculate_area", AREA_ARGS), call("celsius_to_fahrenheit", F_ARGS)),
+        tool_turn(call("calculate_area", AREA_ARGS)),
+        reply(FINAL_AREA),
+    )
+
+    if streaming:
+        events = stream()
+        assert [e["id"] for e in events if e.get("type") in ("tool_start", "tool_result")] == [
+            "jarvis_tool_0_0", "jarvis_tool_0_0", "jarvis_tool_0_1", "jarvis_tool_0_1",
+            "jarvis_tool_1_0", "jarvis_tool_1_0",
+        ]
+    else:
+        assert api.generate_reply(HISTORY) == FINAL_AREA
+
+    assert [c["call_id"] for c in tool_calls] == ["jarvis_tool_0_0", "jarvis_tool_0_1", "jarvis_tool_1_0"]
+    assert fake.requests[2].messages == [
+        api.SYSTEM_MESSAGE,
+        *HISTORY,
+        assistant_calls(("jarvis_tool_0_0", "calculate_area", AREA_ARGS),
+                        ("jarvis_tool_0_1", "celsius_to_fahrenheit", F_ARGS)),
+        tool_message("jarvis_tool_0_0", "calculate_area", AREA_RESULT),
+        tool_message("jarvis_tool_0_1", "celsius_to_fahrenheit", F_RESULT),
+        assistant_calls(("jarvis_tool_1_0", "calculate_area", AREA_ARGS)),
+        tool_message("jarvis_tool_1_0", "calculate_area", AREA_RESULT),
+    ]
+
+
+@pytest.mark.parametrize(
+    "script",
+    [one_tool_script, two_rounds_script, parallel_script, preamble_script,
+     wide_script, chatty_endless_script],
+    ids=["one_tool", "two_rounds", "parallel", "preamble", "tool_limit", "round_limit"],
+)
+def test_both_entry_points_produce_identical_final_text(install, saved, tool_calls, script):
+    blocking = install(*script())
+    blocking_text = api.generate_reply(HISTORY)
+    streaming = install(*script())
+    events = stream()
+
+    assert text_of(events) == blocking_text
+    assert events[-1] == DONE
+    assert [r.messages for r in streaming.requests] == [r.messages for r in blocking.requests]
