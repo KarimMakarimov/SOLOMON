@@ -28,16 +28,16 @@
 | TD-11 | No database migrations; unused `memories` table | S2 | DB | ✅ migrations in 3.8; `memories` still unused |
 | TD-12 | Orphaned document files; no delete path | S2 | Documents | ✅ resolved in 3.9 |
 | TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
-| TD-14 | Launcher is not a runtime manager | S2 | Runtime | 4 (4.2 ✅; restart policy and logs in 4.3) |
+| TD-14 | Launcher is not a runtime manager | S2 | Runtime | ✅ resolved in 4.2 + 4.3 |
 | TD-15 | Generic error surfacing | S2 | API / UX | 5 |
 | TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
 | TD-19 | Legacy JARVIS naming | S3 | Naming | ✅ resolved (DB renamed in 3.8) |
 | TD-20 | Document engine has no automated tests | S2 | QA | ✅ resolved in 3.10 |
-| TD-21 | Logs: no rotation, no structure, mixed locations — **audit part resolved in 3.5** | S3 | Observability | 3–4 |
-| TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
-| TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
+| TD-21 | Logs: no rotation, no structure, mixed locations — **audit part resolved in 3.5, rotation and locations in 4.3** | S3 | Observability | structured app logs open |
+| TD-22 | Source-marker spoofing in document Markdown — **mitigated in 3.10** | S3 | Documents / Security | 7 |
+| TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | ✅ resolved in 4.2 |
 | TD-24 | Excel tools let semantically wrong formulas pass validation — **resolved in 2.6** | S1 | Excel / Agent | 2–5 |
 | TD-25 | llama-server runs without API key and with permissive CORS | S2 | Security / Runtime | 3–4 |
 | TD-26 | Approval wait does not notice client disconnects; model may re-ask after a denial | S3 | Agent / UX | 3–4 |
@@ -149,6 +149,8 @@
 
 > **Progress (task 4.2, 2026-12-17):** `runtime/` Runtime Manager — configuration and file checks, disk (stop below 2 GiB) and RAM/VRAM (warning) checks, PostgreSQL login through the venv before anything starts, model identity from `/props`, ordered start with health waits, reverse shutdown also on SIGTERM/SIGHUP, diagnostics with log tails in `logs/runtime.log` and a desktop notification. Remaining for 4.3: restart policy, log rotation, `solomon doctor`.
 
+> **Resolved (task 4.3, 2026-12-17):** restart policy (3 restarts in 10 minutes, 2/4/8 s back-off; model left down, API failure stops the stack), size-rotated service and manager logs, `solomon doctor`. Verified live: killed llama-server came back in 5 s with its identity checked again; a killed API came back in 2 s.
+
 ### TD-15 — Generic error surfacing (S2)
 - **Verified:** all model/agent failures map to "Local model or agent execution failed." / "Model generation or agent execution failed."
 - **Fix:** typed error categories (model unavailable, context overflow, tool failure, budget exhausted) in API responses and SSE.
@@ -183,16 +185,22 @@
 
 > **Status after task 3.5:** the audit log is separate, structured, redacted and rotated. Application logs (`logs/*.log`, root `*.log`) are still plain text without rotation.
 
+> **Status after task 4.3:** service and manager logs rotate by size (10 MiB × 5) during the run; old files moved to `logs/old/`; nothing is written to the repository root any more. Open: application logs are still plain text (structured JSON logging).
+
 ### TD-22 — Source-marker spoofing in document Markdown (S3)
 - **Where:** `SOURCE_MARKER` regex in `document_context_builder.py`.
 - **Suspected:** a document containing the literal text `<!-- source_page: 99 -->` could produce misleading citations.
 - **Fix:** store section boundaries as structured data (content units / chunks in DB) instead of parsing markers from Markdown — naturally solved in Phase 7.
+
+> **Mitigation (task 3.10, 2026-12-17):** confirmed by a test (a PDF line or an Excel sheet name forged `source_page` sections) and fixed in `build_markdown`, which writes `<!--` / `-->` from document text, labels and file names as entities. Documents processed before 3.10 keep their Markdown until re-uploaded. Structured references remain the Phase 7 fix.
 
 ### TD-23 — ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes (S2)
 - **Verified:** `~/.bashrc` sources `/opt/ros/jazzy/setup.bash`, exporting `PYTHONPATH` with ROS site-packages. Inside the backend venv, pytest auto-loaded the ROS `launch_testing` plugin and failed (`No module named 'lark'`).
 - **Impact:** any SOLOMON process started from a terminal (launcher, uvicorn, tests) imports from a foreign package tree; behaviour can differ from a desktop launch.
 - **Mitigation in place:** `backend/run_tests.sh` unsets `PYTHONPATH` and disables plugin auto-loading.
 - **Fix:** Runtime Manager starts all Python services with a clean, explicit environment (Phase 4.2).
+
+> **Resolution (task 4.2, 2026-12-17):** `runtime/config.py` `child_environment()` drops `PYTHONPATH` for every child (llama-server, the API, the app, the backend tools run by checks and `doctor`); tested. Tests keep using `run_tests.sh`.
 
 ### TD-24 — Excel tools let semantically wrong formulas pass validation (S1)
 - **Verified (2026-12-17, GPT-OSS-20B e2e):** asked for a budget with a SUM total, the model wrote `=SUM(B2:B4)` in A8. Data rows were 5–7 because the engine adds title, subtitle and header rows above the data. The total was 0 and there was no label. `validate_excel_workbook` returned success because it checks only integrity, formula count and error cells. The model then told the user the workbook was validated.

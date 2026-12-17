@@ -27,7 +27,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from runtime import checks  # noqa: E402
 from runtime.checks import Check  # noqa: E402
 from runtime.config import RuntimeConfig, child_environment  # noqa: E402
-from runtime.manager import Reporter, RuntimeManager, ShutdownRequested  # noqa: E402
+from runtime.manager import Reporter, RestartPolicy, RuntimeManager, ShutdownRequested  # noqa: E402
 from runtime.services import Service, ServiceError  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -54,6 +54,7 @@ def make_settings(tmp_path: Path, **overrides) -> SimpleNamespace:
         llama_dir=llama_dir, llama_server=server, model_path=model,
         llama_host="127.0.0.1", llama_port=free_port(), api_host="127.0.0.1", api_port=free_port(),
         storage_root=tmp_path / "storage", log_dir=tmp_path / "logs",
+        api_token_file=tmp_path / "run" / "api-token",
     )
     values.update(overrides)
     settings = SimpleNamespace(**values)
@@ -227,22 +228,6 @@ def test_signal_during_start_shuts_down(tmp_path, fake_server):
     assert_all_stopped(manager)
 
 
-def test_headless_run_ends_when_a_service_dies(tmp_path, fake_server):
-    manager, out = build(tmp_path, fake_server, gui=False)
-
-    def kill_api(seconds):
-        os.killpg(manager.api.process.pid, signal.SIGKILL)
-        manager.api.process.wait()
-
-    manager.start()
-    try:
-        assert manager.run_headless(sleep=kill_api) == 1
-    finally:
-        manager.shutdown()
-    assert any(line.startswith("fastapi exited unexpectedly") for line in lines(out))
-    assert_all_stopped(manager)
-
-
 def test_stop_kills_a_process_that_ignores_sigterm(tmp_path, fake_server):
     port = free_port()
     service = Service("stubborn", fake_server(port, "stubborn"), tmp_path, tmp_path / "s.log",
@@ -329,7 +314,7 @@ def test_low_memory_and_vram_only_warn(tmp_path):
 
     assert low["GPU memory"].status == "warn" and "0.5 GiB free" in low["GPU memory"].message
     # 12 GiB model + 2 GiB headroom − 0.5 GiB on the GPU = 13.5 GiB needed, 4 available
-    assert low["memory"].status == "warn" and "13.5 GiB" in low["memory"].message
+    assert low["memory"].status == "warn" and "needs about 13.5 GiB of RAM besides the GPU" in low["memory"].message
     assert no_gpu["GPU memory"].status == "warn" and "CPU only" in no_gpu["GPU memory"].hint
     assert not any(c.failed for c in (*low.values(), *no_gpu.values()))
 
@@ -453,3 +438,18 @@ def test_check_mode_exits_2_on_invalid_settings(tmp_path):
 
     assert completed_run.returncode == 2
     assert "[FAIL] configuration:" in completed_run.stderr and "SOLOMON_API_PORT" in completed_run.stderr
+
+
+def test_resources_when_the_model_is_already_loaded(tmp_path):
+    config = make_config(tmp_path)
+    with config.settings.model_path.open("r+b") as file:
+        file.truncate(12 * GiB)
+
+    results = {c.name: c for c in checks.check_resources(
+        config, meminfo=lambda: {"MemAvailable": 2 * GiB}, free_vram=lambda: GiB // 2,
+        disk_usage=lambda path: SimpleNamespace(free=100 * GiB), model_running=True,
+    )}
+
+    assert set(results) == {"disk (storage)", "disk (logs)", "memory"}
+    assert results["memory"].status == "ok"
+    assert results["memory"].message == "model loaded; 2.0 GiB RAM available, 0.5 GiB GPU memory free"

@@ -1,10 +1,11 @@
-"""Managed child processes: start with a log file, wait for health, stop the group."""
+"""Managed child processes: start with a rotated log, wait for health, stop the group."""
 
 from __future__ import annotations
 
 import os
 import signal
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -12,11 +13,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from runtime.logs import RotatingLog, pump, read_tail
+
 STOP_TIMEOUT_S = 10
 
 
 class ServiceError(RuntimeError):
     """A service exited or did not become healthy."""
+
+
+class ShutdownAborted(Exception):
+    """A wait was cut short because the desktop app closed."""
 
 
 @dataclass
@@ -28,27 +35,35 @@ class Service:
     health_url: str | None = None
     health_timeout_s: float = 30
     poll_s: float = 1.0
+    restartable: bool = False
     process: subprocess.Popen | None = field(default=None, repr=False)
-    _log: object = field(default=None, repr=False)
+    _log: RotatingLog | None = field(default=None, repr=False)
+    _pump: threading.Thread | None = field(default=None, repr=False)
+
+    @property
+    def log(self) -> RotatingLog:
+        if self._log is None:
+            self._log = RotatingLog(self.log_path)
+        return self._log
 
     def start(self, environment: dict[str, str]) -> None:
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log = self.log_path.open("a", encoding="utf-8", buffering=1)
-        self._log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} starting {self.name} =====\n")
-        try:
-            self.process = subprocess.Popen(
-                self.command, cwd=str(self.cwd), env=environment,
-                stdout=self._log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                start_new_session=True,  # own process group: stop() reaches its children
-            )
-        except OSError:
-            self._log.close()
-            self._log = None
-            raise
+        """Start (or restart) the process; its output goes to the rotated log."""
+
+        self.log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} starting {self.name} =====\n")
+        self.process = subprocess.Popen(
+            self.command, cwd=str(self.cwd), env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=True,  # own process group: stop() reaches its children
+        )
+        self._pump = pump(self.process.stdout, self.log)
 
     @property
     def running(self) -> bool:
         return self.process is not None and self.process.poll() is None
+
+    @property
+    def exit_code(self) -> int | None:
+        return None if self.process is None else self.process.poll()
 
     def wait_healthy(
         self,
@@ -56,13 +71,20 @@ class Service:
         probe: Callable[[str], int] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        abort: Callable[[], bool] | None = None,
     ) -> float:
-        """Poll ``health_url`` until HTTP 200; returns the seconds waited."""
+        """Poll ``health_url`` until HTTP 200; returns the seconds waited.
+
+        ``abort`` returning true ends the wait with ``ShutdownAborted``
+        (the desktop app closed while a service was restarting).
+        """
 
         probe = probe or http_status
         started = clock()
         deadline = started + self.health_timeout_s
         while True:
+            if abort is not None and abort():
+                raise ShutdownAborted(self.name)
             if self.process is not None and self.process.poll() is not None:
                 raise ServiceError(f"{self.name} exited with code {self.process.returncode}")
             if probe(self.health_url) == 200:
@@ -86,20 +108,30 @@ class Service:
                 outcome = "killed"
             except ProcessLookupError:
                 pass
-        if self._log is not None:
-            self._log.close()
-            self._log = None
+        self._finish_pump()
         return outcome
 
+    def reap(self) -> None:
+        """After an unexpected exit: end the rest of the group and flush the log."""
+
+        if self.process is not None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        self._finish_pump()
+
+    def _finish_pump(self) -> None:
+        if self._pump is not None:
+            self._pump.join(timeout=2)
+            self._pump = None
+
+    def close(self) -> None:
+        if self._log is not None:
+            self._log.close()
+
     def log_tail(self, lines: int = 15) -> list[str]:
-        try:
-            with self.log_path.open("rb") as file:
-                file.seek(0, os.SEEK_END)
-                file.seek(max(0, file.tell() - 16384))
-                text = file.read().decode("utf-8", "replace")
-        except OSError:
-            return []
-        return text.splitlines()[-lines:]
+        return read_tail(self.log_path, lines)
 
 
 def http_status(url: str) -> int:

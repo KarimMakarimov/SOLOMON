@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SOLOMON command line (roadmap 4.3): start, check, doctor.
+#   solomon                 start everything (same as the desktop entry)
+#   solomon start --no-gui  model and API only, Ctrl-C to stop
+#   solomon check           pre-start checks
+#   solomon doctor [--json] report on every component
+# Works through a symlink (e.g. ~/.local/bin/solomon).
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+exec /usr/bin/python3 -I "$root/launcher.py" "$@"

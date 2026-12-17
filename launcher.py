@@ -6,7 +6,10 @@ ordered start with health waits, model identity check and reverse shutdown.
 
     python3 launcher.py            # everything, closes with the app
     python3 launcher.py --no-gui   # model + API, Ctrl-C to stop
-    python3 launcher.py --check    # checks only
+    python3 launcher.py check      # checks only (also --check)
+    python3 launcher.py doctor     # report on every component (roadmap 4.3)
+
+scripts/solomon wraps this file: solomon [start|check|doctor].
 """
 
 import sys

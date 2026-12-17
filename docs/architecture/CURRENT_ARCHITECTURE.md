@@ -62,7 +62,7 @@ The audit found the code running Qwen3-8B (`-ngl 28`) while the blueprint specif
 
 Cold load of GPT-OSS-20B: ~60 s; warm: ~10 s. Server RSS ~11.5 GiB (memory-mapped experts).
 
-`llama-ngl24/28/32.log` and `llama-startup.log` in the repository root are **failed** model loads from the obsolete path `~/JARVIS/models/` and contain no performance data.
+`llama-ngl24/28/32.log` and `llama-startup.log` (moved to `logs/old/` in task 4.3) are **failed** model loads from the obsolete path `~/JARVIS/models/` and contain no performance data.
 
 ---
 
@@ -78,7 +78,7 @@ PostgreSQL 17 — system service, checked (not started) by the Runtime Manager
 LibreOffice — spawned on demand by the Excel validator (headless, per call)
 ```
 
-Runtime Manager (task 4.2, package `runtime/`, replaces the launcher logic; `launcher.py` is a thin entry point and the desktop entries are unchanged). `python3 launcher.py` starts everything and stops when the app closes; `--no-gui` starts the model and the API (Ctrl-C to stop); `--check` runs the checks only. Exit codes: 0 normal stop, 1 a step failed, 2 invalid settings.
+Runtime Manager (task 4.2, package `runtime/`, replaces the launcher logic; `launcher.py` is a thin entry point and the desktop entries are unchanged). `python3 launcher.py` (or `scripts/solomon`, task 4.3) starts everything and stops when the app closes; `start --no-gui` starts the model and the API (Ctrl-C to stop); `check` (alias `--check`) runs the checks only; `doctor [--json]` reports on every component. Exit codes: 0 normal stop, 1 a step or check failed, 2 invalid settings.
 
 1. **Configuration:** settings load and validate (`backend/settings.py`); llama-server and the backend Python exist and are executable; the model file starts with the GGUF magic; `backend/.env` exists (warning if other users can read it); the app bundle exists (GUI mode).
 2. **Resources** (owner decision: disk stops, RAM/VRAM warn): free disk under the storage root and the log directory ≥ 2 GiB; free VRAM ≥ 1 GiB (`nvidia-smi`; none → CPU-only warning); available RAM ≥ model size + 2 GiB − free VRAM.
@@ -91,9 +91,12 @@ Runtime Manager (task 4.2, package `runtime/`, replaces the launcher logic; `lau
 
 All checks of steps 1–4 run and are listed before the start stops, so one run shows every problem. A failure at any step stops with the step, message, hint, log path and the last 15 lines of the service's log; already started services are stopped. Shutdown (app closed, Ctrl-C, SIGTERM at logout, SIGHUP) runs in reverse order: SIGTERM to each process group, SIGKILL after 10 s; further signals are ignored while stopping. Children get the settings as `SOLOMON_*` variables, CUDA paths, and no `PYTHONPATH` (a sourced ROS 2 environment would break the venv).
 
-Logs: `logs/runtime.log` (the manager's own report; the desktop entry has no terminal, so a failed start also raises a desktop notification via `notify-send`), `logs/<service>.log` per service, appended, no rotation yet (4.3). The audit trail `logs/audit.jsonl` is separate and rotated (§3.4).
+Supervision (task 4.3, owner decision): after the start the manager watches llama-server and the API. A crashed service is restarted after 2, 4 and 8 s — at most 3 restarts within 10 minutes; the model's identity is checked again after each restart. When the budget is spent, a model server is left down (the API keeps serving documents and history; the user gets a critical desktop notification), and an API that cannot be kept up stops the whole stack (nothing works without it). Closing the app during a restart pause ends at once. Each crash, restart and give-up is in `logs/runtime.log` with the tail of the service's log. A restarted API writes a new token; the app reads it again after a 401 (task 3.6). The desktop app itself is not restarted.
 
-Not yet (4.3): restart policy for crashed services, log rotation, `solomon doctor`.
+Logs (task 4.3, owner decision): service output goes through the manager (pipe + pump thread) into size-rotated files, 10 MiB × 5 backups (`<name>.log.1` … `.5`), so files rotate during long sessions too; `logs/runtime.log` (the manager's own report; the desktop entry has no terminal, so a failed start also raises a desktop notification via `notify-send`) rotates the same way. The audit trail `logs/audit.jsonl` is separate and rotated (§3.4). Leftovers of earlier runs (Qwen and old backend logs, `*.pid`, the root `llama-*.log`) were moved to `logs/old/`.
+
+`solomon doctor` (task 4.3) changes nothing and works whether SOLOMON runs or not. Sections: configuration and resources (the pre-start checks; with the model loaded, RAM/VRAM are only reported); services (model `/health` and identity, API `/health` with database and model, token file mode — ports held by SOLOMON itself are not errors, anything else on them is); database (login, schema version, pending migrations); data (audit hash chain via `python -m security.audit verify`, document storage via `python -m document_engine.document_storage`); logs (size of `logs/`, the last error line of each service log, the last incident in `runtime.log`, unknown files). Exit 1 if anything failed.
+
 
 ---
 
@@ -310,7 +313,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (991 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
+| pytest (1012 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -391,7 +394,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | Process launcher | Implemented — Runtime Manager (`runtime/`, task 4.2) |
 | Unified tool registry with risk/permissions | Tested (tasks 2.1–2.2) |
 | Security manager / approval gates | Not implemented |
-| Runtime manager (health, restart, resources) | Partial — checks, ordered start, health waits, model identity, reverse shutdown (4.2); restart policy, log rotation, doctor pending (4.3) |
+| Runtime manager (health, restart, resources) | Implemented — checks, ordered start, health waits, model identity, reverse shutdown (4.2); restart policy, rotated logs, `solomon doctor` (4.3); status endpoint pending (4.5) |
 | Planner / multi-step orchestrator | Partial (single ReAct-style loop with budgets) |
 | Information router / internet research | Not implemented |
 | Memory & knowledge base / vector search | Not implemented (`memories` table unused) |

@@ -27,7 +27,7 @@ MEMORY_HEADROOM = 2 * GiB        # KV cache, compute buffers, the API and the ap
 MIN_FREE_VRAM = 1 * GiB          # less: the model runs mostly on the CPU
 POSTGRES_TIMEOUT_S = 30
 
-Status = Literal["ok", "warn", "fail"]
+Status = Literal["ok", "info", "warn", "fail"]
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ class Check:
         return self.status == "fail"
 
     def line(self) -> str:
-        mark = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}[self.status]
+        mark = {"ok": "OK  ", "info": "INFO", "warn": "WARN", "fail": "FAIL"}[self.status]
         text = f"[{mark}] {self.name}: {self.message}"
         return f"{text}\n       → {self.hint}" if self.hint else text
 
@@ -130,7 +130,11 @@ def check_resources(
     meminfo: Callable[[], dict[str, int]] = read_meminfo,
     free_vram: Callable[[], int | None] = read_free_vram,
     disk_usage: Callable = shutil.disk_usage,
+    model_running: bool = False,
 ) -> list[Check]:
+    """``model_running``: the model is already loaded (doctor on a running
+    stack), so RAM and VRAM are reported, not compared with its needs."""
+
     s = config.settings
     results = []
 
@@ -146,6 +150,11 @@ def check_resources(
             results.append(Check(name, "ok", f"{free / GiB:.0f} GiB free"))
 
     vram = free_vram()
+    if model_running:
+        available = meminfo().get("MemAvailable", 0)
+        gpu = "no NVIDIA GPU" if vram is None else f"{vram / GiB:.1f} GiB GPU memory free"
+        results.append(Check("memory", "ok", f"model loaded; {available / GiB:.1f} GiB RAM available, {gpu}"))
+        return results
     if vram is None:
         results.append(Check("GPU memory", "warn", "no NVIDIA GPU found (nvidia-smi)",
                              "The model will run on the CPU only, much slower."))
@@ -161,7 +170,7 @@ def check_resources(
     if available < needed:
         results.append(Check(
             "memory", "warn",
-            f"{available / GiB:.1f} GiB RAM available; the model needs about {needed / GiB:.1f} GiB more than fits on the GPU",
+            f"{available / GiB:.1f} GiB RAM available; the model needs about {needed / GiB:.1f} GiB of RAM besides the GPU",
             "Close memory-heavy programs; the system may swap and answer slowly.",
         ))
     else:
