@@ -15,6 +15,7 @@ import 'approval_dialog.dart';
 import 'documents_api.dart';
 import 'documents_screen.dart';
 import 'model_error.dart';
+import 'system_screen.dart';
 
 // ============================================================
 // API CLIENT
@@ -410,6 +411,9 @@ class _SolomonHomeState extends State<SolomonHome> {
   // Model reported by GET /health (llama-server's loaded model file).
   String? _modelName;
   bool _showDocuments = false;
+  bool _showSystem = false;
+  // Refreshes the header badge (roadmap 4.5); the start-up check runs once.
+  Timer? _healthTimer;
 
   String? _connectionError;
 
@@ -423,6 +427,10 @@ class _SolomonHomeState extends State<SolomonHome> {
 
     if (widget.initializeBackend) {
       _initialize();
+      _healthTimer = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) => _refreshHealth(),
+      );
     } else {
       _loading = false;
     }
@@ -430,6 +438,7 @@ class _SolomonHomeState extends State<SolomonHome> {
 
   @override
   void dispose() {
+    _healthTimer?.cancel();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -488,6 +497,7 @@ class _SolomonHomeState extends State<SolomonHome> {
 
     setState(() {
       _showDocuments = false;
+      _showSystem = false;
       _activeChatId = null;
       _messages.clear();
       _selectedDocuments.clear();
@@ -501,6 +511,7 @@ class _SolomonHomeState extends State<SolomonHome> {
 
     setState(() {
       _showDocuments = false;
+      _showSystem = false;
       _loading = true;
       _temporaryChat = false;
       _activeChatId = chat.id;
@@ -541,6 +552,7 @@ class _SolomonHomeState extends State<SolomonHome> {
 
     setState(() {
       _showDocuments = false;
+      _showSystem = false;
       _temporaryChat = value;
       _activeChatId = null;
       _messages.clear();
@@ -554,7 +566,43 @@ class _SolomonHomeState extends State<SolomonHome> {
 
     setState(() {
       _showDocuments = true;
+      _showSystem = false;
     });
+  }
+
+  void _openSystem() {
+    if (_sending) return;
+
+    setState(() {
+      _showDocuments = false;
+      _showSystem = true;
+    });
+  }
+
+  /// Keeps the header badge current: model loaded, restarting or down.
+  Future<void> _refreshHealth() async {
+    if (!mounted || _loading) return;
+    if (!_backendAvailable) {
+      // The API came back: load the chats as at start-up.
+      await _initialize();
+      return;
+    }
+    try {
+      final response = await http
+          .get(Uri.parse('${SolomonApi.baseUrl}/health'))
+          .timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      setState(() {
+        _backendAvailable = response.statusCode == 200;
+        _modelName = _backendAvailable ? modelNameFromHealth(response.body) : null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _backendAvailable = false;
+        _modelName = null;
+      });
+    }
   }
 
   // ============================================================
@@ -1329,6 +1377,8 @@ class _SolomonHomeState extends State<SolomonHome> {
           Expanded(
             child: _showDocuments
                 ? const DocumentsScreen()
+                : _showSystem
+                ? const SystemScreen()
                 : Column(
                     children: [
                       _buildHeader(),
@@ -1412,6 +1462,21 @@ class _SolomonHomeState extends State<SolomonHome> {
                 style: TextStyle(fontSize: 10),
               ),
               onTap: _sending ? null : _openDocuments,
+            ),
+          ),
+
+          Material(
+            color: sidebarColor,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              selected: _showSystem,
+              leading: const Icon(Icons.monitor_heart_outlined),
+              title: const Text('System'),
+              subtitle: const Text(
+                'Status of all components',
+                style: TextStyle(fontSize: 10),
+              ),
+              onTap: _sending ? null : _openSystem,
             ),
           ),
 
@@ -1609,16 +1674,23 @@ class _SolomonHomeState extends State<SolomonHome> {
             color: const Color(0xFF9AA9FF),
           ),
           const SizedBox(width: 10),
-          _headerPill(
-            icon: _backendAvailable
-                ? Icons.circle
-                : Icons.warning_amber_rounded,
-            label: _backendAvailable
-                ? '${_modelName ?? 'Model unavailable'} · Local'
-                : 'Offline',
-            color: _backendAvailable
-                ? const Color(0xFF66D9AE)
-                : Colors.orangeAccent,
+          Tooltip(
+            message: 'Open system status',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(30),
+              onTap: _openSystem,
+              child: _headerPill(
+                icon: _backendAvailable && _modelName != null
+                    ? Icons.circle
+                    : Icons.warning_amber_rounded,
+                label: _backendAvailable
+                    ? '${_modelName ?? 'Model unavailable'} · Local'
+                    : 'Offline',
+                color: _backendAvailable && _modelName != null
+                    ? const Color(0xFF66D9AE)
+                    : Colors.orangeAccent,
+              ),
+            ),
           ),
         ],
       ),

@@ -16,6 +16,7 @@ from runtime.checks import Check
 from runtime.config import RuntimeConfig
 from runtime.logs import RotatingLog
 from runtime.services import Service, ServiceError, ShutdownAborted
+from runtime.state import RuntimeState, status_file
 
 LLAMA_HEALTH_TIMEOUT_S = 180
 API_HEALTH_TIMEOUT_S = 60
@@ -158,6 +159,8 @@ class RuntimeManager:
         )
         self.desktop = Service("desktop", [str(config.gui_app)], config.gui_app.parent, log_dir / "desktop.log")
         self.services = (self.llama, self.api, self.desktop)
+        # For GET /system/status (roadmap 4.5); written only by start/run, not by check.
+        self.state = RuntimeState(status_file(config.settings), mode="desktop" if gui else "headless")
 
     # ------------------------------------------------------------ pre-start
 
@@ -200,11 +203,13 @@ class RuntimeManager:
         except OSError as error:
             raise StartupFailed(step, f"cannot start {service.name}: {error.strerror}", log=service.log_path)
         self.started.append(service)
+        self.state.service(service.name, "starting", pid=service.process.pid)
         self.reporter.say(f"{service.name} PID {service.process.pid}; waiting for {service.health_url}")
         try:
             waited = service.wait_healthy()
         except ServiceError as error:
             raise StartupFailed(step, str(error), log=service.log_path, tail=service.log_tail())
+        self.state.service(service.name, "running", pid=service.process.pid)
         self.reporter.say(f"{service.name} is ready ({waited:.0f} s).")
 
     def run_desktop(self) -> int:
@@ -214,12 +219,15 @@ class RuntimeManager:
         except OSError as error:
             raise StartupFailed("desktop application", f"cannot start: {error.strerror}", log=self.desktop.log_path)
         self.started.append(self.desktop)
+        self.state.service("desktop", "running", pid=self.desktop.process.pid)
+        self.state.phase("running")
         return self.supervise()
 
     def run_headless(self) -> int:
         """Without the app: run until a signal (or until the API cannot be kept up)."""
 
         self.reporter.say(f"All services are ready. API: {self.config.api_url} — Ctrl-C to stop.")
+        self.state.phase("running")
         return self.supervise()
 
     # ----------------------------------------------------------- supervision
@@ -246,6 +254,7 @@ class RuntimeManager:
     def _recover(self, service: Service) -> None:
         code = service.exit_code
         service.reap()
+        self.state.crashed(service.name, code)
         self.reporter.say(f"{service.name} exited unexpectedly (code {code}).")
         for line in service.log_tail(5):
             self.reporter.say(f"  | {line}")
@@ -257,6 +266,7 @@ class RuntimeManager:
                 self._give_up(service, policy)
                 return
             attempt = policy.record(self.clock())
+            self.state.restarting(service.name, attempt, policy.max_restarts)
             self.reporter.say(f"Restarting {service.name} in {delay:.0f} s (attempt {attempt} of {policy.max_restarts})…")
             self.reporter.desktop_notice("SOLOMON is recovering", f"{service.name} stopped; restarting it.")
             self._pause(delay)
@@ -278,6 +288,7 @@ class RuntimeManager:
                     service.stop()
                     self._give_up(service, policy, reason=identity.message)
                     return
+            self.state.service(service.name, "running", pid=service.process.pid)
             self.reporter.say(f"{service.name} is back ({waited:.0f} s).")
             return
 
@@ -289,6 +300,7 @@ class RuntimeManager:
                 log=service.log_path, tail=service.log_tail(), while_running=True,
             )
         self.given_up.add(service.name)
+        self.state.service(service.name, "down", note=f"not restarted: {why}")
         self.reporter.say(f"Giving up on {service.name}: {why}. The API keeps running without the model.")
         self.reporter.desktop_notice(
             "SOLOMON: the model is not available",
@@ -308,6 +320,8 @@ class RuntimeManager:
             # A second Ctrl-C or SIGTERM must not interrupt the shutdown itself.
             for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                 signal.signal(signum, signal.SIG_IGN)
+        if self.started:
+            self.state.phase("stopping")
         for service in reversed(self.started):
             outcome = service.stop()
             if outcome != "not running":
@@ -315,6 +329,7 @@ class RuntimeManager:
         for service in self.services:
             service.close()
         self.started.clear()
+        self.state.remove()
 
     def run(self) -> int:
         try:

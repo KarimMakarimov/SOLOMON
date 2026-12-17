@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager, closing
 from typing import Any, Literal
@@ -26,7 +27,8 @@ from agent import (
     ToolStarted,
     run_agent,
 )
-from database import get_connection, start as start_database, stop as stop_database
+import system_status
+from database import get_connection, pool_stats, start as start_database, stop as stop_database
 from llm import ErrorCode, LLMError, LLMGateway, classify
 from llm.errors import RETRY_AFTER_S
 from settings import get_settings
@@ -103,6 +105,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         audit.configure(previous)
         raise
     document_storage = check_document_storage()
+    STATUS_CONTEXT.update(started_at=time.time(), consistency=document_storage)
     API_ACCESS.issue()
     audit.record(
         "audit_started",
@@ -690,6 +693,33 @@ def loaded_model() -> str | None:
         return None
     name = model_id.replace("\\", "/").rsplit("/", 1)[-1]
     return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
+
+
+# Filled by the lifespan; read by GET /system/status (roadmap 4.5).
+STATUS_CONTEXT: dict[str, Any] = {"started_at": time.time(), "consistency": None}
+GPU_PROBE = system_status.GpuProbe()
+
+
+@app.get("/system/status")
+def system_status_report():
+    """Health of every component for the app's System screen (roadmap 4.5)."""
+
+    from migrations import status as migration_status
+
+    return system_status.collect(
+        SETTINGS,
+        version=app.version,
+        started_at=STATUS_CONTEXT["started_at"],
+        gateway=LLM_GATEWAY,
+        connect=get_connection,
+        pool_stats=pool_stats,
+        migration_status=migration_status,
+        policy=TOOL_EXECUTOR.permissions.policy.describe(),
+        audit_sink=audit.current_sink(),
+        token_active=API_ACCESS.token is not None,
+        consistency=STATUS_CONTEXT["consistency"],
+        gpu=GPU_PROBE,
+    )
 
 
 @app.get("/health")
