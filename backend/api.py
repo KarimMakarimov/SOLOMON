@@ -56,6 +56,25 @@ logger = logging.getLogger("solomon")
 # (security/api_access.py, roadmap 3.6). The token is issued at start-up.
 API_ACCESS = ApiAccess.from_settings(SETTINGS)
 
+def check_document_storage() -> dict[str, Any] | None:
+    """Consistency summary of the document storage; ``None`` if the check failed."""
+
+    from document_engine import document_storage
+
+    try:
+        report = document_storage.run_check(SETTINGS.document_storage_root)
+    except Exception:
+        logger.exception("Document storage check failed")
+        return None
+    result = document_storage.summary(report)
+    if not report["consistent"]:
+        logger.warning(
+            "Document storage is inconsistent: %s. Details: python -m document_engine.document_storage",
+            result,
+        )
+    return result
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Start-up and shutdown of the server.
@@ -65,7 +84,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
        to the real log directory.
     2. Apply pending database migrations and open the connection pool
        (roadmap 3.8); if that fails the server does not start.
-    3. Issue the API token (roadmap 3.6).
+    3. Check document storage against the database, report only
+       (roadmap 3.9); a failing check is logged and does not stop start-up.
+    4. Issue the API token (roadmap 3.6).
     """
 
     audit_file = audit.AuditFile.from_settings(SETTINGS)
@@ -77,6 +98,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         audit.record("database_start_failed", error=str(error)[:1000])
         audit.configure(previous)
         raise
+    document_storage = check_document_storage()
     API_ACCESS.issue()
     audit.record(
         "audit_started",
@@ -87,6 +109,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         api_token_file=str(API_ACCESS.token_file),
         allowed_hosts=sorted(API_ACCESS.allowed_hosts),
         database=database_state,
+        document_storage=document_storage,
     )
     try:
         yield

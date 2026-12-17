@@ -152,12 +152,13 @@ The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (
 | `POST /chats/{id}/messages/stream` | Streaming agent reply (SSE) | DB | Implemented — used by UI |
 | `POST /temporary-chat` | Non-streaming, history supplied by client | — | Implemented |
 | `POST /temporary-chat/stream` | Streaming, history supplied by client | — | Implemented — used by UI |
-| `POST /approvals/{id}` | Approve or deny a pending tool call: body `{"decision": "approve"|"deny"}`; 404 unknown, 409 no longer waiting | DB | Implemented — used by UI |
+| `POST /approvals/{id}` | Approve or deny a pending tool call or HTTP action: body `{"decision": "approve"|"deny"}`; 404 unknown, 409 no longer waiting | DB | Implemented — used by UI |
 | `POST /documents/upload` | Upload + process document | DB + disk | Implemented |
 | `GET /documents` | List documents (paginated) | — | Implemented |
 | `GET /documents/{id}` | Document metadata | — | Implemented |
 | `GET /documents/{id}/markdown` | Processed Markdown | — | Implemented |
 | `GET /documents/{id}/original` | Original file | — | Implemented |
+| `DELETE /documents/{id}` | Two steps (task 3.9): without `approval_id` → 202 with a high-risk approval request (fields of the SSE `approval_required` event); with the approved `approval_id` → deletes the row and all files. 403 approval for another document, 404 unknown, 409 not approved/denied/expired/used | DB + disk | Implemented — used by UI |
 | `GET /generated-files/excel/{workbook_id}` | Download generated workbook | — | Implemented |
 
 Access control (task 3.6, `security/api_access.py`, pure ASGI middleware, streaming unaffected), in this order: (1) `Host` must be `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or the configured host, else 400 (DNS rebinding); (2) browser requests are refused with 403 — any `Origin` header, or `Sec-Fetch-Site` other than `none` (the desktop app sends neither; no CORS, so preflights fail too); (3) `Authorization: Bearer <token>` is required, else 401 — only `GET`/`HEAD /health` is open. The token is random per server start (`secrets.token_urlsafe(32)`), written at start-up (lifespan) atomically with mode 0600 into a 0700 directory (`SOLOMON_API_TOKEN_FILE`; symlinked or shared directories are refused) and deleted on shutdown if unchanged; compared in constant time. Rejections are audited (`api_request_rejected`, at most 20 per minute, the rest counted). Threat model: web pages and other OS users; processes of the same OS user can read the token file and are trusted (they can read `backend/.env` too). Before 3.6 a cross-site page could upload documents (multipart is a CORS "simple" request) and DNS rebinding could read every endpoint. No rate limiting. All handlers are synchronous (run in the Starlette thread pool).
@@ -262,8 +263,14 @@ POST /documents/upload
         parser → ParsedDocument(pages[ParsedPage])
         build Markdown with <!-- source_page|slide|sheet: N --> markers
         write markdown/<uuid>.md, metadata/<uuid>.json, assets/<uuid>/
-  → INSERT documents row (cleanup of derived files on DB failure)
+        (on a processing error every file written for it is removed, the copy of the original included)
+  → INSERT documents row (on DB failure every file of the document is removed: original, Markdown, metadata, assets)
 ```
+
+Deletion and consistency (task 3.9, `document_storage.py`, fixes TD-12):
+
+- `DELETE /documents/{id}` needs the user's approval, enforced by the server (owner decision): the first call opens a *detached* approval request (`ApprovalGate.open(detached=True)`: no waiting stream, high risk, rule `action:delete_document`, timeout `SOLOMON_APPROVAL_TIMEOUT_S`); the app shows the same approval dialog and posts the decision; the second call `redeem()`s it — approved, same action and argument digest (document id and file name), within the timeout after the decision, once, in the same process. Then the row is locked (`FOR UPDATE`), the files move to `.trash/`, the row is deleted and committed, and the trash is emptied; a database failure moves the files back. Audited: `approval_*`, `approval_redeemed`, `document_delete_rejected`, `document_deleted` (files and bytes removed). The Documents screen has a delete button.
+- Consistency check, report only (owner decision: command and start-up summary): `python -m document_engine.document_storage` prints orphan documents (files without a row, grouped by id with sizes), rows with missing files or unsafe paths, unknown entries, uploads in `.tmp` older than 1 h and `.trash` leftovers; exit code 1 if anything is found. At API start-up the counts are logged (warning if inconsistent) and stored in `audit_started.document_storage`; a failing check does not stop start-up.
 
 | Parser | Library | Notes |
 |---|---|---|
@@ -297,7 +304,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (846 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file |
+| pytest (874 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -336,12 +343,13 @@ Connections: `psycopg_pool.ConnectionPool` while the API runs (task 3.8; 1–10 
 | `test/widget_test.dart` | 39 | Smoke widget test (app starts, key labels present); model name from `/health` |
 | `test/approval_dialog_test.dart` | 146 | Event parsing and dialog behaviour (allow, deny, barrier, countdown, external resolve) |
 | `test/api_auth_test.dart` | 124 | Token path rule, reading, headers, retry after 401 |
+| `test/documents_delete_test.dart` | 52 | Delete approval response parsing, reason text |
 
 - Package `solomon_app`, binary `solomon_app`, application ID `com.example.solomon_app`, window title "SOLOMON".
 - Backend URL `http://127.0.0.1:8001` hard-coded in two files.
 - Greeting text "Hello, Karim." is hard-coded.
 - Only the Linux platform is configured.
-- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 24/24 passing.
+- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 27/27 passing.
 - Every API call except `/health` goes through `ApiAuth.instance.send` (task 3.6).
 
 Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test and the approval dialog; the wiring of approval events in `main.dart` is checked by `flutter analyze` only, not by a GUI run.

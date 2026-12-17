@@ -26,7 +26,7 @@
 | TD-09 | HTTP API has no authentication / CSRF protection — **resolved in 3.6** | S2 (suspected S1) | Security | 3 |
 | TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | ✅ resolved in 3.7 |
 | TD-11 | No database migrations; unused `memories` table | S2 | DB | ✅ migrations in 3.8; `memories` still unused |
-| TD-12 | Orphaned document files; no delete path | S2 | Documents | 3 |
+| TD-12 | Orphaned document files; no delete path | S2 | Documents | ✅ resolved in 3.9 |
 | TD-13 | Blocking handlers and no LLM concurrency limit | S2 | API / Runtime | 4 |
 | TD-14 | Launcher is not a runtime manager | S2 | Runtime | 4 |
 | TD-15 | Generic error surfacing | S2 | API / UX | 5 |
@@ -135,6 +135,8 @@
 - **Verified:** 2 document directories on disk vs 1 DB row. There is no `DELETE /documents/{id}`.
 - **Impact:** storage leaks; no user control over data.
 - **Fix:** consistency checker (report-only first), delete endpoint behind approval (high risk), transactional write order.
+
+> **Resolution (task 3.9, 2026-12-17):** `document_engine/document_storage.py`. The check (command + start-up summary, report only) found 1 orphan: a second upload of `Profile.pdf` (`74dc60f9…`, 4 entries, 123 583 bytes) without a row; the other document has its row. (The earlier "0 rows" came from PostgreSQL statistics, not a count.) The orphan's files were deleted by hand with owner approval; the check is now consistent. Causes fixed: a processing error kept the copied original, and a failed insert kept the metadata JSON (and empty layout); now every file of the document is removed in both cases. `DELETE /documents/{id}` requires a server-enforced approval (detached approval request, owner decision) and removes the row and all files with a trash step so a database failure restores the files.
 
 ### TD-13 — Blocking handlers and no LLM concurrency limit (S2)
 - **Verified:** all endpoints are sync; OpenAI client timeout 300 s; no semaphore around model calls.

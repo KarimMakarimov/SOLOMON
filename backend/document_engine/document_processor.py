@@ -280,9 +280,11 @@ def process_document(
         return metadata
 
     except Exception:
-        # Preserve the original, but remove incomplete derived files.
-        if markdown_path.exists():
-            markdown_path.unlink()
+        # Remove everything written for this document, the copied original
+        # included: without a database row nothing can reach these files
+        # (roadmap 3.9, TD-12). The uploaded source itself is not touched.
+        for path in (original_path, markdown_path, metadata_path):
+            path.unlink(missing_ok=True)
 
         shutil.rmtree(assets_dir, ignore_errors=True)
 

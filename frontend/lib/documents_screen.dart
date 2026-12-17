@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import 'approval_dialog.dart';
 import 'documents_api.dart';
 
 
@@ -149,6 +150,43 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Download failed: $error'),
+          backgroundColor: Colors.red.shade900,
+        ),
+      );
+    }
+  }
+
+  // ============================================================
+  // DELETE (the server requires the user's approval)
+  // ============================================================
+
+  Future<void> _deleteDocument(DocumentItem document) async {
+    try {
+      final request = await DocumentsApi.requestDelete(document.documentId);
+      if (!mounted) return;
+
+      final approve = await showApprovalDialog(context, request);
+      if (approve == null) return; // expired without a decision
+
+      await DocumentsApi.decideApproval(request.id, approve: approve);
+      if (!approve) return;
+
+      await DocumentsApi.confirmDelete(document.documentId, request.id);
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${document.originalFilename} deleted.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      await _loadDocuments();
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Delete failed: $error'),
           backgroundColor: Colors.red.shade900,
         ),
       );
@@ -460,6 +498,14 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                 onPressed: () => _saveOriginal(document),
                 icon: const Icon(
                   Icons.download_outlined,
+                  color: Color(0xFF9EADC0),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Delete document',
+                onPressed: () => _deleteDocument(document),
+                icon: const Icon(
+                  Icons.delete_outline,
                   color: Color(0xFF9EADC0),
                 ),
               ),

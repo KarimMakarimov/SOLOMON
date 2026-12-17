@@ -229,6 +229,7 @@ def test_api_writes_every_call_and_decision(tmp_path, monkeypatch):
     # No real database: migrations and the pool are tested in tests/integration/test_migrations.py.
     monkeypatch.setattr(api, "start_database", lambda settings: {"current": 1, "applied": []})
     monkeypatch.setattr(api, "stop_database", lambda: None)
+    monkeypatch.setattr(api, "check_document_storage", lambda: {"consistent": True})
     token_file = tmp_path / "run" / "api-token"
     monkeypatch.setattr(api.API_ACCESS, "token_file", token_file)
     monkeypatch.setattr(api.API_ACCESS, "token", None)
@@ -284,6 +285,7 @@ def test_api_writes_every_call_and_decision(tmp_path, monkeypatch):
     assert started["policy"]["deny_tools"] == ["calculate_average"]
     assert started["tools"] == api.TOOL_REGISTRY.names()
     assert started["database"] == {"current": 1, "applied": []}
+    assert started["document_storage"] == {"consistent": True}
     assert records[1]["status_code"] == 401 and records[1]["path"] == "/chats"
     assert records[2]["status_code"] == 404
     assert records[4]["status_code"] == 403 and records[4]["origin"] == "http://x"

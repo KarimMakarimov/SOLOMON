@@ -57,6 +57,9 @@ class ApprovalRequest {
       'risk' => 'The tool is $value-risk.',
       'tool' => 'A rule requires approval for this tool.',
       'permission' => 'A rule requires approval for permission "$value".',
+      'action' => value == 'delete_document'
+          ? 'Deleting a document removes it and all its files permanently.'
+          : 'This action needs your approval.',
       _ => reason,
     };
   }

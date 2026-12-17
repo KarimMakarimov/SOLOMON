@@ -16,6 +16,13 @@ Flow (streaming chat only):
 Only *approved* lets the tool run; every other outcome refuses it. A
 request can be decided only while this process is waiting for it: pending
 rows left by a previous process are expired on first use.
+
+Detached requests (roadmap 3.9) serve HTTP actions such as
+``DELETE /documents/{id}``, where no stream waits: ``open(detached=True)``
+stores the request without a waiter, ``decide()`` accepts it until
+``expires_at``, and ``redeem()`` lets the action run once, only for an
+approved request with the same action and argument digest, within the
+timeout after the decision and in the same process.
 """
 
 from __future__ import annotations
@@ -214,6 +221,7 @@ class ApprovalGate:
         self.timeout_s = float(timeout_s)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._waiters: dict[str, _Waiter] = {}
+        self._detached: set[str] = set()
         self._lock = threading.Lock()
         self._stale_expired = False
 
@@ -235,8 +243,12 @@ class ApprovalGate:
         policy_rule: str,
         arguments: Any,
         conversation_id: int | None = None,
+        detached: bool = False,
     ) -> ApprovalRequest:
-        """Store a pending request and register the waiter for it."""
+        """Store a pending request and register the waiter for it.
+
+        ``detached=True``: nobody waits; the action asks ``redeem()`` later.
+        """
 
         self._expire_stale_once()
         now = self._clock()
@@ -254,7 +266,10 @@ class ApprovalGate:
         )
         self.store.create(request)
         with self._lock:
-            self._waiters[request.id] = _Waiter()
+            if detached:
+                self._detached.add(request.id)
+            else:
+                self._waiters[request.id] = _Waiter()
         self._audit(request, "approval_requested")
         return request
 
@@ -301,7 +316,17 @@ class ApprovalGate:
 
         with self._lock:
             waiter = self._waiters.get(approval_id)
-        if waiter is None:
+            detached = approval_id in self._detached
+        if detached:
+            existing = self.store.get(approval_id)
+            if (
+                existing is not None
+                and existing.status is ApprovalStatus.PENDING
+                and self._clock() >= existing.expires_at
+            ):
+                self._expire_detached(approval_id)
+                raise DecisionError(409, "Approval request is no longer waiting for a decision.")
+        elif waiter is None:
             existing = self.store.get(approval_id)
             if existing is None:
                 raise DecisionError(404, "Approval request not found.")
@@ -314,10 +339,59 @@ class ApprovalGate:
         decided = self.store.transition(approval_id, status, self._clock())
         if decided is None:
             raise DecisionError(409, "Approval request is no longer waiting for a decision.")
-        waiter.outcome = decided
-        waiter.event.set()
+        if waiter is not None:
+            waiter.outcome = decided
+            waiter.event.set()
         self._audit(decided, "approval_decided")
         return decided
+
+    def _expire_detached(self, approval_id: str) -> None:
+        with self._lock:
+            self._detached.discard(approval_id)
+        expired = self.store.transition(approval_id, ApprovalStatus.EXPIRED, self._clock())
+        if expired is not None:
+            self._audit(expired, "approval_expired")
+
+    def redeem(self, approval_id: str, *, tool: str, arguments: Any) -> ApprovalRequest:
+        """Use an approved detached request once; raises ``DecisionError`` otherwise.
+
+        403: the request is for another action or other arguments.
+        404: unknown request. 409: not approved (yet), expired, or already used.
+        """
+
+        try:
+            approval_id = str(uuid.UUID(str(approval_id)))
+        except ValueError:
+            raise DecisionError(404, "Approval request not found.") from None
+        request = self.store.get(approval_id)
+        if request is None:
+            raise DecisionError(404, "Approval request not found.")
+        if request.tool != tool or request.arguments_sha256 != arguments_digest(arguments):
+            raise DecisionError(403, "Approval request is for a different action.")
+        with self._lock:
+            usable = approval_id in self._detached
+        if not usable:
+            raise DecisionError(409, "Approval request cannot be used (already used or from a previous run).")
+        now = self._clock()
+        if request.status is ApprovalStatus.PENDING:
+            if now >= request.expires_at:
+                self._expire_detached(approval_id)
+                raise DecisionError(409, "Approval request expired.")
+            raise DecisionError(409, "Approval request has not been approved yet.")
+        if request.status is not ApprovalStatus.APPROVED:
+            with self._lock:
+                self._detached.discard(approval_id)
+            raise DecisionError(409, f"Approval request was {request.status.value}.")
+        if request.decided_at is None or now > request.decided_at + timedelta(seconds=self.timeout_s):
+            with self._lock:
+                self._detached.discard(approval_id)
+            raise DecisionError(409, "Approval expired; ask again.")
+        with self._lock:
+            if approval_id not in self._detached:
+                raise DecisionError(409, "Approval request cannot be used (already used or from a previous run).")
+            self._detached.discard(approval_id)
+        self._audit(request, "approval_redeemed")
+        return request
 
     @staticmethod
     def _audit(request: ApprovalRequest, event: str) -> None:

@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 
 import 'api_auth.dart';
+import 'approval_dialog.dart';
 
 
 class DocumentItem {
@@ -211,6 +212,73 @@ class DocumentsApi {
       );
     } finally {
       client.close();
+    }
+  }
+
+  // ------------------------------------------------------------
+  // DELETE (roadmap 3.9): two steps, the server requires an approval
+  // ------------------------------------------------------------
+
+  /// Approval request from the 202 body of `DELETE /documents/{id}`.
+  static ApprovalRequest parseDeleteApproval(String body) {
+    final decoded = _decodeObject(body);
+    final approval = decoded['approval'];
+    final request = approval is Map
+        ? ApprovalRequest.fromEvent(Map<String, dynamic>.from(approval))
+        : null;
+    if (decoded['status'] != 'approval_required' || request == null) {
+      throw const FormatException('Unexpected delete response.');
+    }
+    return request;
+  }
+
+  /// Step 1: asks the server to delete; returns the approval to show.
+  static Future<ApprovalRequest> requestDelete(String documentId) async {
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.delete(
+            Uri.parse('$baseUrl/documents/${Uri.encodeComponent(documentId)}'),
+            headers: auth,
+          ),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 202) {
+      throw Exception(_errorMessage(response));
+    }
+    return parseDeleteApproval(response.body);
+  }
+
+  static Future<void> decideApproval(
+    String approvalId, {
+    required bool approve,
+  }) async {
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.post(
+            Uri.parse('$baseUrl/approvals/${Uri.encodeComponent(approvalId)}'),
+            headers: {'Content-Type': 'application/json', ...auth},
+            body: jsonEncode({'decision': approve ? 'approve' : 'deny'}),
+          ),
+        )
+        .timeout(const Duration(seconds: 10));
+
+    if (response.statusCode != 200) {
+      throw Exception(_errorMessage(response));
+    }
+  }
+
+  /// Step 2: deletes with the approved request; valid once.
+  static Future<void> confirmDelete(String documentId, String approvalId) async {
+    final uri = Uri.parse(
+      '$baseUrl/documents/${Uri.encodeComponent(documentId)}',
+    ).replace(queryParameters: {'approval_id': approvalId});
+    final response = await ApiAuth.instance
+        .send((auth) => http.delete(uri, headers: auth))
+        .timeout(const Duration(seconds: 30));
+
+    if (response.statusCode != 200) {
+      throw Exception(_errorMessage(response));
     }
   }
 

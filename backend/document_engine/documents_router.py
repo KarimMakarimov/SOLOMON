@@ -9,11 +9,14 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
+from security import audit
+from security.approvals import DecisionError
 from settings import get_settings
 
 from document_engine.document_processor import process_document
+from document_engine.document_storage import delete_document, document_files
 from document_engine.documents_repository import (
     create_document,
     find_document_by_sha256,
@@ -140,44 +143,28 @@ def _resolve_storage_path(relative_path: str) -> Path:
 
 
 def _cleanup_processed_files(metadata: dict[str, Any]) -> None:
-    """Remove derived files if the database insert fails."""
+    """Remove every file of a processed document if the database insert fails.
 
-    storage = metadata.get("storage", {})
+    Original, Markdown, metadata JSON and assets (roadmap 3.9): without a
+    database row nothing can reach them, so keeping them only leaks storage.
+    """
 
-    for key in ("original", "markdown"):
-        relative_path = storage.get(key)
+    try:
+        paths = document_files(
+            STORAGE_ROOT, str(metadata.get("document_id", "")), metadata.get("storage", {})
+        )
+    except ValueError:
+        logger.warning("Could not clean up generated document files: unsafe reference.")
+        return
 
-        if not relative_path:
-            continue
-
+    for path in paths:
         try:
-            path = (STORAGE_ROOT / relative_path).resolve()
-            path.relative_to(STORAGE_ROOT)
-
-            if path.is_file():
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
                 path.unlink()
-
-        except (ValueError, OSError):
-            logger.warning(
-                "Could not clean up generated document file: %s",
-                key,
-            )
-
-    assets_relative = storage.get("assets")
-
-    if assets_relative:
-        try:
-            assets_path = (
-                STORAGE_ROOT / assets_relative
-            ).resolve()
-
-            assets_path.relative_to(STORAGE_ROOT)
-
-            if assets_path.is_dir():
-                shutil.rmtree(assets_path)
-
-        except (ValueError, OSError):
-            logger.warning("Could not clean up extracted assets.")
+        except OSError:
+            logger.warning("Could not clean up generated document file: %s", path.name)
 
 
 # ============================================================
@@ -402,3 +389,87 @@ def download_original_document(document_id: UUID):
         ),
         filename=document["original_filename"],
     )
+
+
+# ============================================================
+# DELETE DOCUMENT (roadmap 3.9: only after the user's approval)
+# ============================================================
+
+DELETE_ACTION = "delete_document"
+
+
+def _approval_gate():
+    # The gate lives in api.py; imported here at call time to avoid a cycle.
+    import api
+
+    return api.APPROVAL_GATE
+
+
+@router.delete("/{document_id}")
+def delete_document_endpoint(
+    document_id: UUID,
+    approval_id: str | None = Query(default=None, max_length=64),
+):
+    """Delete a document and its files in two steps.
+
+    1. Without ``approval_id``: a high-risk approval request is created and
+       described in a 202 response (same fields as the SSE
+       ``approval_required`` event). The app asks the user and posts the
+       decision to ``POST /approvals/{id}``.
+    2. With the approved ``approval_id``: the row and all files are deleted.
+       The approval is valid once, for this document only.
+    """
+
+    row = get_document(document_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    gate = _approval_gate()
+    arguments = {
+        "document_id": str(document_id),
+        "original_filename": row["original_filename"],
+    }
+
+    if approval_id is None:
+        request = gate.open(
+            call_id=f"http-{DELETE_ACTION}-{document_id}",
+            tool=DELETE_ACTION,
+            risk_level="high",
+            policy_rule=f"action:{DELETE_ACTION}",
+            arguments=arguments,
+            detached=True,
+        )
+        return JSONResponse(
+            status_code=202,
+            content={
+                "status": "approval_required",
+                "approval": {
+                    "type": "approval_required",
+                    "id": request.id,
+                    "call_id": request.call_id,
+                    "name": DELETE_ACTION,
+                    "risk": request.risk_level,
+                    "reason": request.policy_rule,
+                    "arguments": request.arguments_preview,
+                    "expires_in_s": int(gate.timeout_s),
+                },
+            },
+        )
+
+    try:
+        gate.redeem(approval_id, tool=DELETE_ACTION, arguments=arguments)
+    except DecisionError as error:
+        audit.record(
+            "document_delete_rejected",
+            document_id=str(document_id),
+            approval_id=approval_id,
+            status_code=error.status_code,
+            reason=error.message,
+        )
+        raise HTTPException(status_code=error.status_code, detail=error.message) from None
+
+    result = delete_document(str(document_id), STORAGE_ROOT)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    audit.record("document_deleted", approval_id=approval_id, **result)
+    return {"status": "deleted", **result}
