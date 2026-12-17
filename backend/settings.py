@@ -1,0 +1,225 @@
+"""SOLOMON runtime settings: one source of truth for hosts, ports, URLs and paths.
+
+Standard library only, so the launcher can import this module with the
+system Python (``/usr/bin/python3``) as well as the backend virtual
+environment.
+
+Values come from the process environment, then from ``backend/.env`` when
+python-dotenv is available (existing variables win), then from the defaults
+below. Variables use the ``SOLOMON_`` prefix. The old ``JARVIS_`` names that
+existed before task 3.1 are still accepted as deprecated aliases; using one
+logs a warning. If both names are set, the ``SOLOMON_`` value wins.
+
+Database credentials keep their ``DB_*`` names in ``backend/.env`` and are
+read by ``database.py``; they are not part of this module.
+
+| Setting | Variable (legacy alias) | Default |
+|---|---|---|
+| ``llama_host`` | ``SOLOMON_LLAMA_HOST`` | ``127.0.0.1`` |
+| ``llama_port`` | ``SOLOMON_LLAMA_PORT`` | ``8080`` |
+| ``llama_dir`` | ``SOLOMON_LLAMA_DIR`` | ``~/Projects/llama.cpp`` |
+| ``model_path`` | ``SOLOMON_MODEL_PATH`` | ``<root>/models/gpt-oss-20b-MXFP4.gguf`` |
+| ``model_base_url`` | ``SOLOMON_MODEL_BASE_URL`` (``JARVIS_MODEL_BASE_URL``) | ``http://<llama_host>:<llama_port>/v1`` |
+| ``model_name`` | ``SOLOMON_MODEL_NAME`` (``JARVIS_MODEL_NAME``) | ``local-model`` |
+| ``api_host`` | ``SOLOMON_API_HOST`` | ``127.0.0.1`` |
+| ``api_port`` | ``SOLOMON_API_PORT`` | ``8001`` |
+| ``public_base_url`` | ``SOLOMON_PUBLIC_BASE_URL`` | ``http://<api_host>:<api_port>`` |
+| ``storage_root`` | ``SOLOMON_STORAGE_ROOT`` | ``<root>/storage`` |
+| ``document_storage_root`` | ``SOLOMON_DOCUMENT_STORAGE_ROOT`` (``JARVIS_DOCUMENT_STORAGE_ROOT``) | ``<storage_root>/documents`` |
+| ``excel_output_root`` | ``SOLOMON_EXCEL_OUTPUT_ROOT`` | ``<storage_root>/generated/excel`` |
+| ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` (``JARVIS_MAX_DOCUMENT_BYTES``) | ``104857600`` (100 MiB) |
+| ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
+
+``<root>`` is the repository root (the parent of ``backend/``).
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+logger = logging.getLogger("solomon.settings")
+
+BACKEND_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = BACKEND_DIR.parent
+DOTENV_PATH = BACKEND_DIR / ".env"
+
+PREFIX = "SOLOMON_"
+LEGACY_PREFIX = "JARVIS_"
+
+# Settings whose JARVIS_* name existed before task 3.1.
+LEGACY_NAMES = frozenset({
+    "MODEL_BASE_URL",
+    "MODEL_NAME",
+    "DOCUMENT_STORAGE_ROOT",
+    "MAX_DOCUMENT_BYTES",
+})
+
+
+class SettingsError(ValueError):
+    """A setting has an invalid value. The message names the variable."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    llama_host: str
+    llama_port: int
+    llama_dir: Path
+    model_path: Path
+    model_base_url: str
+    model_name: str
+    api_host: str
+    api_port: int
+    public_base_url: str
+    storage_root: Path
+    document_storage_root: Path
+    excel_output_root: Path
+    max_document_bytes: int
+    log_dir: Path
+
+    @property
+    def llama_server(self) -> Path:
+        return self.llama_dir / "build" / "bin" / "llama-server"
+
+    def to_environment(self) -> dict[str, str]:
+        """``SOLOMON_*`` variables that reproduce these settings in a child process."""
+
+        return {
+            PREFIX + field.name.upper(): str(getattr(self, field.name))
+            for field in fields(self)
+        }
+
+
+class _Reader:
+    """Looks up ``SOLOMON_<NAME>`` and, for legacy names, ``JARVIS_<NAME>``."""
+
+    def __init__(self, environ: Mapping[str, str]) -> None:
+        self._environ = environ
+
+    def raw(self, name: str) -> tuple[str, str] | None:
+        """Return ``(variable, value)`` for a non-empty setting, or ``None``."""
+
+        primary = PREFIX + name
+        value = self._environ.get(primary, "").strip()
+        legacy = LEGACY_PREFIX + name if name in LEGACY_NAMES else None
+        legacy_value = self._environ.get(legacy, "").strip() if legacy else ""
+
+        if value:
+            if legacy_value and legacy_value != value:
+                logger.warning(
+                    "Both %s and deprecated %s are set; using %s.", primary, legacy, primary
+                )
+            return primary, value
+        if legacy_value:
+            logger.warning("%s is deprecated; rename it to %s.", legacy, primary)
+            return legacy, legacy_value
+        return None
+
+    def text(self, name: str, default: str) -> str:
+        found = self.raw(name)
+        return found[1] if found else default
+
+    def host(self, name: str, default: str) -> str:
+        found = self.raw(name)
+        if not found:
+            return default
+        variable, value = found
+        if any(char.isspace() for char in value) or "/" in value:
+            raise SettingsError(f"{variable} must be a host name or IP address, got {value!r}.")
+        return value
+
+    def integer(self, name: str, default: int, *, minimum: int, maximum: int) -> int:
+        found = self.raw(name)
+        if not found:
+            return default
+        variable, value = found
+        try:
+            number = int(value)
+        except ValueError:
+            raise SettingsError(f"{variable} must be an integer, got {value!r}.") from None
+        if not minimum <= number <= maximum:
+            raise SettingsError(
+                f"{variable} must be between {minimum} and {maximum}, got {number}."
+            )
+        return number
+
+    def path(self, name: str, default: Path) -> Path:
+        found = self.raw(name)
+        value = Path(found[1]) if found else default
+        return value.expanduser().resolve()
+
+    def url(self, name: str, default: str) -> str:
+        found = self.raw(name)
+        variable, value = found if found else (PREFIX + name, default)
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise SettingsError(f"{variable} must be an http(s) URL, got {value!r}.")
+        return value.rstrip("/")
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
+    """Build settings from ``environ`` (default: ``os.environ``)."""
+
+    read = _Reader(os.environ if environ is None else environ)
+
+    llama_host = read.host("LLAMA_HOST", "127.0.0.1")
+    llama_port = read.integer("LLAMA_PORT", 8080, minimum=1, maximum=65535)
+    api_host = read.host("API_HOST", "127.0.0.1")
+    api_port = read.integer("API_PORT", 8001, minimum=1, maximum=65535)
+    storage_root = read.path("STORAGE_ROOT", PROJECT_ROOT / "storage")
+
+    return Settings(
+        llama_host=llama_host,
+        llama_port=llama_port,
+        llama_dir=read.path("LLAMA_DIR", Path.home() / "Projects" / "llama.cpp"),
+        model_path=read.path("MODEL_PATH", PROJECT_ROOT / "models" / "gpt-oss-20b-MXFP4.gguf"),
+        model_base_url=read.url(
+            "MODEL_BASE_URL", f"http://{_url_host(llama_host)}:{llama_port}/v1"
+        ),
+        model_name=read.text("MODEL_NAME", "local-model"),
+        api_host=api_host,
+        api_port=api_port,
+        public_base_url=read.url(
+            "PUBLIC_BASE_URL", f"http://{_url_host(api_host)}:{api_port}"
+        ),
+        storage_root=storage_root,
+        document_storage_root=read.path("DOCUMENT_STORAGE_ROOT", storage_root / "documents"),
+        excel_output_root=read.path("EXCEL_OUTPUT_ROOT", storage_root / "generated" / "excel"),
+        max_document_bytes=read.integer(
+            "MAX_DOCUMENT_BYTES", 100 * 1024 * 1024, minimum=1, maximum=10 * 1024**3
+        ),
+        log_dir=read.path("LOG_DIR", PROJECT_ROOT / "logs"),
+    )
+
+
+def load_dotenv_file(path: Path = DOTENV_PATH) -> bool:
+    """Load ``backend/.env`` without overriding the environment.
+
+    Returns ``False`` when python-dotenv is not installed (e.g. the launcher
+    under the system Python); the launcher passes its settings to the backend
+    through the environment instead.
+    """
+
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return False
+    return bool(load_dotenv(path, override=False))
+
+
+@functools.lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Settings of this process, loaded once (after ``backend/.env``)."""
+
+    load_dotenv_file()
+    return load_settings()

@@ -1,8 +1,10 @@
 
+import importlib.util
 import os
 import signal
 import socket
 import subprocess
+import sys
 import time
 import traceback
 import urllib.request
@@ -15,11 +17,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-LLAMA_DIR = Path.home() / "Projects" / "llama.cpp"
-LLAMA_SERVER = LLAMA_DIR / "build" / "bin" / "llama-server"
+
+def _load_settings():
+    """Load backend/settings.py by path (standard library only).
+
+    The launcher runs with the system Python, so the backend package is not
+    put on sys.path; only the settings module is loaded.
+    """
+
+    spec = importlib.util.spec_from_file_location(
+        "solomon_settings", ROOT / "backend" / "settings.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.load_settings()
+
+
+# Hosts, ports and paths: backend/settings.py (SOLOMON_* environment variables).
+SETTINGS = _load_settings()
+
+LLAMA_DIR = SETTINGS.llama_dir
+LLAMA_SERVER = SETTINGS.llama_server
 
 # Canonical local model (ADR-001, docs/benchmarks/2026-12-17-model-selection.md).
-MODEL = ROOT / "models" / "gpt-oss-20b-MXFP4.gguf"
+MODEL = SETTINGS.model_path
 
 BACKEND = ROOT / "backend"
 PYTHON = BACKEND / ".venv" / "bin" / "python"
@@ -30,7 +52,7 @@ FRONTEND_BUNDLE = (
 )
 GUI_APP = FRONTEND_BUNDLE / "jarvis_app"
 
-LOG_DIR = ROOT / "logs"
+LOG_DIR = SETTINGS.log_dir
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -38,11 +60,13 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 # CONFIGURATION
 # --------------------------------------------------
 
-LLAMA_PORT = 8080
-API_PORT = 8001
+LLAMA_HOST = SETTINGS.llama_host
+LLAMA_PORT = SETTINGS.llama_port
+API_HOST = SETTINGS.api_host
+API_PORT = SETTINGS.api_port
 
-LLAMA_URL = f"http://127.0.0.1:{LLAMA_PORT}/v1/models"
-API_URL = f"http://127.0.0.1:{API_PORT}/health"
+LLAMA_URL = f"http://{LLAMA_HOST}:{LLAMA_PORT}/v1/models"
+API_URL = f"http://{API_HOST}:{API_PORT}/health"
 
 # GPU/CPU placement is left to llama.cpp's memory fitting (--fit, default on):
 # all 25 layers go to the GPU and the MoE expert weights that do not fit stay
@@ -53,7 +77,7 @@ LLAMA_COMMAND = [
     "-m", str(MODEL),
     "--fit", "on",
     "-c", "8192",
-    "--host", "127.0.0.1",
+    "--host", LLAMA_HOST,
     "--port", str(LLAMA_PORT),
 ]
 
@@ -61,7 +85,7 @@ API_COMMAND = [
     str(PYTHON),
     "-m", "uvicorn",
     "api:app",
-    "--host", "127.0.0.1",
+    "--host", API_HOST,
     "--port", str(API_PORT),
 ]
 
@@ -71,6 +95,9 @@ API_COMMAND = [
 # --------------------------------------------------
 
 ENV = os.environ.copy()
+
+# The backend sees exactly the settings the launcher uses.
+ENV.update(SETTINGS.to_environment())
 
 # Make CUDA libraries available even when started
 # from the Ubuntu desktop instead of a terminal.
@@ -112,13 +139,13 @@ def check_files():
             )
 
 
-def check_port(port, service):
+def check_port(host, port, service):
     with socket.socket(
         socket.AF_INET,
         socket.SOCK_STREAM
     ) as sock:
 
-        result = sock.connect_ex(("127.0.0.1", port))
+        result = sock.connect_ex((host, port))
 
         if result == 0:
             raise RuntimeError(
@@ -217,8 +244,8 @@ def main():
         check_files()
 
         # Make sure we do not conflict with old servers.
-        check_port(LLAMA_PORT, "llama-server")
-        check_port(API_PORT, "FastAPI")
+        check_port(LLAMA_HOST, LLAMA_PORT, "llama-server")
+        check_port(API_HOST, API_PORT, "FastAPI")
 
         # 1. Start the local model.
         llama = start_process(

@@ -1,11 +1,9 @@
 import json
 import logging
-import os
 from collections.abc import Generator
 from contextlib import closing
 from typing import Any, Literal
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from openai import OpenAI
@@ -25,6 +23,7 @@ from agent import (
     run_agent,
 )
 from database import get_connection
+from settings import get_settings
 from document_engine.context.document_context_builder import (
     build_document_context,
     DocumentContextError,
@@ -38,7 +37,7 @@ from tools import ToolExecutor, build_default_registry
 # CONFIGURATION
 # ============================================================
 
-load_dotenv()
+SETTINGS = get_settings()  # also loads backend/.env
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,11 +69,8 @@ def download_generated_excel(workbook_id: str):
         filename=download_name,
     )
 
-MODEL_BASE_URL = os.getenv(
-    "JARVIS_MODEL_BASE_URL",
-    "http://127.0.0.1:8080/v1",
-)
-MODEL_NAME = os.getenv("JARVIS_MODEL_NAME", "local-model")
+MODEL_BASE_URL = SETTINGS.model_base_url
+MODEL_NAME = SETTINGS.model_name
 MAX_AGENT_ROUNDS = 25
 MAX_TOOL_CALLS = 20
 

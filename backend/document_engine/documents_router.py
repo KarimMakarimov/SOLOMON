@@ -1,6 +1,5 @@
 import hashlib
 import logging
-import os
 import re
 import shutil
 import tempfile
@@ -12,10 +11,9 @@ from uuid import UUID
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 
-from document_engine.document_processor import (
-    DEFAULT_MAX_FILE_SIZE,
-    process_document,
-)
+from settings import get_settings
+
+from document_engine.document_processor import process_document
 from document_engine.documents_repository import (
     create_document,
     find_document_by_sha256,
@@ -36,25 +34,13 @@ router = APIRouter(
 # CONFIGURATION
 # ============================================================
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-DEFAULT_STORAGE_ROOT = PROJECT_ROOT / "storage" / "documents"
-
-STORAGE_ROOT = Path(
-    os.getenv(
-        "JARVIS_DOCUMENT_STORAGE_ROOT",
-        str(DEFAULT_STORAGE_ROOT),
-    )
-).expanduser().resolve()
+# Paths and limits come from settings.py (SOLOMON_DOCUMENT_STORAGE_ROOT,
+# SOLOMON_MAX_DOCUMENT_BYTES; JARVIS_* names are deprecated aliases).
+STORAGE_ROOT = get_settings().document_storage_root
 
 TEMP_ROOT = STORAGE_ROOT / ".tmp"
 
-MAX_UPLOAD_BYTES = int(
-    os.getenv(
-        "JARVIS_MAX_DOCUMENT_BYTES",
-        str(DEFAULT_MAX_FILE_SIZE),
-    )
-)
+MAX_UPLOAD_BYTES = get_settings().max_document_bytes
 
 CHUNK_SIZE = 1024 * 1024
 

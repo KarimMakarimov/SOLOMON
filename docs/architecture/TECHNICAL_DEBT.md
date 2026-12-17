@@ -22,7 +22,7 @@
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
 | TD-06 | No dependency manifest and no test framework — **resolved in 2.1** (no CI yet) | S1 | Build / QA | 2 |
 | TD-07 | Model configuration diverges from documentation — **resolved** (ADR-001) | S1 | Runtime | 4 |
-| TD-08 | Configuration scattered and hard-coded | S2 | Config | 2–4 |
+| TD-08 | Configuration scattered and hard-coded — **backend and launcher resolved in 3.1** (Flutter base URL pending) | S2 | Config | 2–4 |
 | TD-09 | HTTP API has no authentication / CSRF protection | S2 (suspected S1) | Security | 3 |
 | TD-10 | LLM-authored formulas recalculated without function allowlist | S2 (suspected) | Excel / Security | 3 |
 | TD-11 | No database migrations; unused `memories` table | S2 | DB | 3, 7 |
@@ -88,7 +88,7 @@
 - **Impact:** environment cannot be reproduced; regressions are not detected.
 - **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
 
-> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 211 after 2.3/2.4 with the fake LLM). Remaining: CI.
+> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 211 after 2.3/2.4 with the fake LLM, 241 after 3.1). Remaining: CI.
 
 ### TD-07 — Model configuration diverges from documentation (S1)
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.
@@ -100,6 +100,8 @@
 ### TD-08 — Configuration scattered and hard-coded (S2)
 - **Verified:** ports/URLs/paths hard-coded in `launcher.py`, `api.py` (default model URL), `excel/tools.py` (`http://127.0.0.1:8001` in three places), `frontend/lib/main.dart`, `frontend/lib/documents_api.dart`. Storage roots computed independently in three modules.
 - **Fix:** single typed settings object (Pydantic Settings) + one config file used by launcher and backend; frontend gets base URL from one constant / build-time define.
+
+> **Resolution (task 3.1, 2026-12-17):** `backend/settings.py` (stdlib-only frozen dataclass, owner decision: no new dependency, no config file yet) is the single source for hosts, ports, URLs and paths. `api.py`, `documents_router.py`, `document_context_builder.py`, `excel/tools.py` and `launcher.py` read it; the launcher exports its effective values to the backend. `SOLOMON_*` names with the four existing `JARVIS_*` names as deprecated aliases (warning logged). Remaining: Flutter base URL (`main.dart`, `documents_api.dart`), config file with the Runtime Manager (4.2).
 
 ### TD-09 — HTTP API has no authentication / CSRF protection (S2, suspected S1)
 - **Verified:** no auth, no CORS configuration; bind address `127.0.0.1`.

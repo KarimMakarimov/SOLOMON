@@ -1,4 +1,3 @@
-import os
 import re
 
 from pathlib import Path
@@ -6,20 +5,14 @@ from uuid import UUID
 from typing import Any
 
 from document_engine.documents_repository import get_document
+from settings import get_settings
 
 
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-
-STORAGE_ROOT = Path(
-    os.getenv(
-        "JARVIS_DOCUMENT_STORAGE_ROOT",
-        str(PROJECT_ROOT / "storage" / "documents"),
-    )
-).expanduser().resolve()
+STORAGE_ROOT = get_settings().document_storage_root
 
 MAX_SELECTED_DOCUMENTS = 5
 MAX_TOTAL_CONTEXT_CHARS = 14_000

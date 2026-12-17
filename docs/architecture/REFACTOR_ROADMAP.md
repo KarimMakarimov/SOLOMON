@@ -41,7 +41,7 @@ ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done
 
 | Task | Description | Acceptance criteria | Debt |
 |---|---|---|---|
-| 3.1 | Settings module (`SOLOMON_*` with `JARVIS_*` aliases); remove hard-coded URLs/ports/paths from backend and Excel tools. | One source of truth; deprecated alias logs a warning; tests for both names. | TD-08 |
+| 3.1 ✅ | *(Done 2026-12-17: `backend/settings.py`, stdlib only (owner decision: no pydantic-settings, no config file yet); backend, Excel tools and launcher use it; 30 new tests incl. the launcher under `/usr/bin/python3`; e2e two-tool request on both temporary endpoints. Flutter base URL still hard-coded.)* Settings module (`SOLOMON_*` with `JARVIS_*` aliases); remove hard-coded URLs/ports/paths from backend and Excel tools. | One source of truth; deprecated alias logs a warning; tests for both names. | TD-08 |
 | 3.2 | `Workspace` sandbox service (`workspace/input|output|temporary`), canonical paths, symlink-escape prevention. | Path-traversal test suite (`..`, absolute, symlink, unicode) all rejected. | — |
 | 3.3 | Permission Manager + risk policy (low allow / medium configurable / high ask). | Policy matrix unit-tested; high risk cannot be configured to auto-allow. | TD-02 |
 | 3.4 | Approval gates: persisted approval requests, SSE `approval_required`, `POST /approvals/{id}`, Flutter dialog. | Integration test: high-risk fake tool blocks until approved; denial aborts; timeout aborts. | — |
@@ -111,7 +111,7 @@ ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done
 
 Performed as its own approved change set, after Phase 3.1 (settings) exists. Steps:
 
-1. **Environment variables:** introduce `SOLOMON_*`; keep `JARVIS_*` as deprecated aliases with a warning; remove aliases one release later.
+1. **Environment variables:** introduce `SOLOMON_*`; keep `JARVIS_*` as deprecated aliases with a warning; remove aliases one release later. *(Done in 3.1, except removing the aliases.)*
 2. **Backend identifiers:** logger names, FastAPI title, `/health` `application` field, system prompt, launcher messages. `/health` field change is announced as API change.
 3. **Excel design system name:** new manifests use "SOLOMON Studio"; reader accepts old manifests unchanged (existing files in `storage/generated/excel` stay valid).
 4. **Flutter:** class names and UI text first; then package name `jarvis_app` → `solomon_app`, binary name and `APPLICATION_ID` (affects build output path and launcher `GUI_APP`; requires rebuild and launcher update in the same change).

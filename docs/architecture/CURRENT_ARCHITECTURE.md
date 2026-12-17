@@ -69,7 +69,7 @@ Cold load of GPT-OSS-20B: ~60 s; warm: ~10 s. Server RSS ~11.5 GiB (memory-mappe
 ## 2. Process topology
 
 ```
-launcher.py (foreground, Python stdlib only)
+launcher.py (foreground, Python stdlib only; hosts/ports/paths from backend/settings.py)
  ├── llama-server   127.0.0.1:8080   GPT-OSS-20B, --fit on, -c 8192  cwd ~/Projects/llama.cpp
  ├── uvicorn api:app 127.0.0.1:8001  FastAPI backend               cwd backend/
  └── jarvis_app     Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
@@ -81,7 +81,7 @@ LibreOffice — spawned on demand by the Excel validator (headless, per call)
 Startup sequence (`launcher.py`):
 
 1. Check that llama-server binary, model file, venv Python and GUI bundle exist.
-2. Refuse to start if ports 8080 or 8001 are already in use.
+2. Refuse to start if the llama-server or API port (default 8080 / 8001) is already in use.
 3. Start llama-server; poll `GET /v1/models` until 200 (timeout 180 s).
 4. Start uvicorn; poll `GET /health` until 200 (timeout 30 s). `/health` also checks PostgreSQL.
 5. Start the GUI and block until it exits.
@@ -101,6 +101,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 |---|---|---|---|
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
+| `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -112,8 +113,23 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `tests/smoke_test.py` | 76 | Excel engine end-to-end (create → LibreOffice recalc → validate) | Passing |
 | `tests/excel_tools_smoke_test.py` | 74 | Excel model-facing tools end-to-end | Passing |
 
-Configuration (`backend/.env`, git-ignored): `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`.
-Optional environment variables read by code: `JARVIS_MODEL_BASE_URL` (default `http://127.0.0.1:8080/v1`), `JARVIS_MODEL_NAME` (default `local-model`), `JARVIS_DOCUMENT_STORAGE_ROOT`, `JARVIS_MAX_DOCUMENT_BYTES`.
+Configuration (task 3.1): `backend/settings.py` is the single source of hosts, ports, URLs and paths for the backend and the launcher. It uses only the standard library because the desktop entry runs `launcher.py` with `/usr/bin/python3`; the launcher loads the module by file path. Values: environment → `backend/.env` (backend only, existing variables win) → defaults. The launcher passes its effective settings to the backend as `SOLOMON_*` variables, so both always agree. There is no config file yet (planned with the Runtime Manager, 4.2).
+
+| Variable | Legacy alias (deprecated, logs a warning) | Default |
+|---|---|---|
+| `SOLOMON_LLAMA_HOST`, `SOLOMON_LLAMA_PORT` | — | `127.0.0.1`, `8080` |
+| `SOLOMON_LLAMA_DIR`, `SOLOMON_MODEL_PATH` | — | `~/Projects/llama.cpp`, `models/gpt-oss-20b-MXFP4.gguf` |
+| `SOLOMON_MODEL_BASE_URL` | `JARVIS_MODEL_BASE_URL` | `http://<llama host>:<llama port>/v1` |
+| `SOLOMON_MODEL_NAME` | `JARVIS_MODEL_NAME` | `local-model` |
+| `SOLOMON_API_HOST`, `SOLOMON_API_PORT` | — | `127.0.0.1`, `8001` |
+| `SOLOMON_PUBLIC_BASE_URL` | — | `http://<api host>:<api port>` (Excel download links) |
+| `SOLOMON_STORAGE_ROOT` | — | `storage/` |
+| `SOLOMON_DOCUMENT_STORAGE_ROOT` | `JARVIS_DOCUMENT_STORAGE_ROOT` | `<storage root>/documents` |
+| `SOLOMON_EXCEL_OUTPUT_ROOT` | — | `<storage root>/generated/excel` |
+| `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
+| `SOLOMON_LOG_DIR` | — | `logs/` |
+
+If both names are set, the `SOLOMON_` value wins (a warning is logged when they differ). Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`) stay in `launcher.py` (ADR-001). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
 
 ### 3.2 HTTP API
 
@@ -245,7 +261,7 @@ Status: **Implemented**, no automated tests. No delete endpoint. `processing_sta
 - `excel_engine.py` — `create_workbook_from_spec()` via **xlsxwriter**; limits: 25 sheets, 100 columns, 50 000 rows/sheet, formula ≤ 8192 chars; text beginning with `=` is written as a string (not a formula); charts (column/bar/line/pie/...), validations, conditional formats, freeze panes, autofilter.
 - `design_system.py` — "JARVIS Studio" formatting styles.
 - `validator.py` — copies the workbook to a temp dir, starts a dedicated headless LibreOffice with a throw-away profile, recalculates via UNO (`calculateAll()`, timeout 120 s), checks formula count unchanged, then replaces the original; inspects sheet names, formula count, error cells.
-- `tools.py` — model-facing wrappers; output path chosen by the tool (UUID directory), never by the model; spec size ≤ 750 KB; download URL hard-coded as `http://127.0.0.1:8001/...`.
+- `tools.py` — model-facing wrappers; output path chosen by the tool (UUID directory), never by the model; spec size ≤ 750 KB; download URL built from `SOLOMON_PUBLIC_BASE_URL` (default `http://127.0.0.1:8001`).
 
 Correctness features (task 2.6, fixes TD-24):
 
@@ -260,7 +276,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (211 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM |
+| pytest (241 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -345,7 +361,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 ~100 occurrences in 20 tracked files, including:
 
-- environment variables `JARVIS_MODEL_BASE_URL`, `JARVIS_MODEL_NAME`, `JARVIS_DOCUMENT_STORAGE_ROOT`, `JARVIS_MAX_DOCUMENT_BYTES`;
+- environment variables `JARVIS_MODEL_BASE_URL`, `JARVIS_MODEL_NAME`, `JARVIS_DOCUMENT_STORAGE_ROOT`, `JARVIS_MAX_DOCUMENT_BYTES` — **migrated in 3.1** to `SOLOMON_*`; the old names remain deprecated aliases;
 - logger names `jarvis`, `jarvis.documents`; FastAPI title "JARVIS API"; `/health` field `"application": "JARVIS"`;
 - system prompt "You are JARVIS";
 - design system name "JARVIS Studio" (also written into workbook manifests);

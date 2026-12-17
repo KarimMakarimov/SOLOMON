@@ -11,14 +11,16 @@ from typing import Any
 
 from openpyxl import load_workbook
 
+from settings import get_settings
+
 from .excel_engine import create_workbook_from_spec
 from .validator import validate_workbook
 
 
-# tools.py lives in backend/document_agent/excel. The project root is three
-# parent levels above this file; generated files never use model-supplied paths.
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-EXCEL_OUTPUT_ROOT = PROJECT_ROOT / "storage" / "generated" / "excel"
+# Generated files never use model-supplied paths. Both values come from
+# settings.py (SOLOMON_EXCEL_OUTPUT_ROOT, SOLOMON_PUBLIC_BASE_URL).
+EXCEL_OUTPUT_ROOT = get_settings().excel_output_root
+DOWNLOAD_BASE_URL = f"{get_settings().public_base_url}/generated-files/excel"
 MAX_SPEC_BYTES = 750_000
 MAX_PREVIEW_ROWS = 20
 MAX_PREVIEW_COLUMNS = 12
@@ -143,7 +145,6 @@ def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         shutil.rmtree(workbook_dir, ignore_errors=True)
         raise
 
-    api_base = "http://127.0.0.1:8001"
     return {
         "workbook_id": workbook_id,
         "file_name": file_name,
@@ -151,7 +152,7 @@ def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         "size_bytes": creation.get("size_bytes"),
         "design_system": creation.get("design_system", "JARVIS Studio"),
         "storage": "JARVIS generated Excel library",
-        "download_url": f"{api_base}/generated-files/excel/{workbook_id}",
+        "download_url": f"{DOWNLOAD_BASE_URL}/{workbook_id}",
         "sheet_layouts": creation.get("sheet_layouts", []),
         "layout_note": (
             "Row numbers are Excel rows (1-based). Row 1 is the title, row 2 the subtitle, "
@@ -210,7 +211,7 @@ def _tool_validate_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         result["recalculation"].pop("path", None)
     result["file_name"] = file_name
     result["workbook_id"] = str(uuid.UUID(str(arguments["workbook_id"])))
-    result["download_url"] = f"http://127.0.0.1:8001/generated-files/excel/{result['workbook_id']}"
+    result["download_url"] = f"{DOWNLOAD_BASE_URL}/{result['workbook_id']}"
     return result
 
 
@@ -283,7 +284,7 @@ def _tool_read_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         "sheet_count": len(sheets),
         "sheets": sheets,
         "note": "Preview is limited to the first 20 rows and 12 columns per sheet. The full workbook is unchanged.",
-        "download_url": f"http://127.0.0.1:8001/generated-files/excel/{arguments['workbook_id']}",
+        "download_url": f"{DOWNLOAD_BASE_URL}/{arguments['workbook_id']}",
     }
 
 
