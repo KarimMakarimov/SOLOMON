@@ -72,7 +72,7 @@ Cold load of GPT-OSS-20B: ~60 s; warm: ~10 s. Server RSS ~11.5 GiB (memory-mappe
 launcher.py (foreground, Python stdlib only; hosts/ports/paths from backend/settings.py)
  ├── llama-server   127.0.0.1:8080   GPT-OSS-20B, --fit on, -c 8192  cwd ~/Projects/llama.cpp
  ├── uvicorn api:app 127.0.0.1:8001  FastAPI backend               cwd backend/
- └── jarvis_app     Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
+ └── solomon_app    Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
 
 PostgreSQL 17 — system service, NOT managed by the launcher
 LibreOffice — spawned on demand by the Excel validator (headless, per call)
@@ -101,7 +101,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 |---|---|---|---|
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
-| `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
+| `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables; stdlib only, also used by `launcher.py` | Tested |
 | `security/` | ~1580 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
@@ -117,33 +117,33 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 
 Configuration (task 3.1): `backend/settings.py` is the single source of hosts, ports, URLs and paths for the backend and the launcher. It uses only the standard library because the desktop entry runs `launcher.py` with `/usr/bin/python3`; the launcher loads the module by file path. Values: environment → `backend/.env` (backend only, existing variables win) → defaults. The launcher passes its effective settings to the backend as `SOLOMON_*` variables, so both always agree. There is no config file yet (planned with the Runtime Manager, 4.2).
 
-| Variable | Legacy alias (deprecated, logs a warning) | Default |
-|---|---|---|
-| `SOLOMON_LLAMA_HOST`, `SOLOMON_LLAMA_PORT` | — | `127.0.0.1`, `8080` |
-| `SOLOMON_LLAMA_DIR`, `SOLOMON_MODEL_PATH` | — | `~/Projects/llama.cpp`, `models/gpt-oss-20b-MXFP4.gguf` |
-| `SOLOMON_MODEL_BASE_URL` | `JARVIS_MODEL_BASE_URL` | `http://<llama host>:<llama port>/v1` |
-| `SOLOMON_MODEL_NAME` | `JARVIS_MODEL_NAME` | `local-model` |
-| `SOLOMON_API_HOST`, `SOLOMON_API_PORT` | — | `127.0.0.1`, `8001` |
-| `SOLOMON_PUBLIC_BASE_URL` | — | `http://<api host>:<api port>` (Excel download links) |
-| `SOLOMON_STORAGE_ROOT` | — | `storage/` |
-| `SOLOMON_DOCUMENT_STORAGE_ROOT` | `JARVIS_DOCUMENT_STORAGE_ROOT` | `<storage root>/documents` |
-| `SOLOMON_EXCEL_OUTPUT_ROOT` | — | `<storage root>/generated/excel` |
-| `SOLOMON_WORKSPACE_ROOT` | — | `workspace/` (git-ignored; created on first use) |
-| `SOLOMON_MEDIUM_RISK_POLICY` / `SOLOMON_HIGH_RISK_POLICY` | — | `ask` / `ask` (high: `ask` or `deny` only) |
-| `SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`, `SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS` | — | empty (comma-separated names) |
-| `SOLOMON_APPROVAL_TIMEOUT_S` | — | `120` (5–3600) |
-| `SOLOMON_AUDIT_MAX_BYTES` / `SOLOMON_AUDIT_BACKUPS` | — | `10485760` (10 MiB) / `10` |
-| `SOLOMON_API_TOKEN_FILE` | — | `$XDG_RUNTIME_DIR/solomon/api-token`, else `~/.local/state/solomon/api-token` |
-| `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
-| `SOLOMON_LOG_DIR` | — | `logs/` |
+| Variable | Default |
+|---|---|
+| `SOLOMON_LLAMA_HOST`, `SOLOMON_LLAMA_PORT` | `127.0.0.1`, `8080` |
+| `SOLOMON_LLAMA_DIR`, `SOLOMON_MODEL_PATH` | `~/Projects/llama.cpp`, `models/gpt-oss-20b-MXFP4.gguf` |
+| `SOLOMON_MODEL_BASE_URL` | `http://<llama host>:<llama port>/v1` |
+| `SOLOMON_MODEL_NAME` | `local-model` |
+| `SOLOMON_API_HOST`, `SOLOMON_API_PORT` | `127.0.0.1`, `8001` |
+| `SOLOMON_PUBLIC_BASE_URL` | `http://<api host>:<api port>` (Excel download links) |
+| `SOLOMON_STORAGE_ROOT` | `storage/` |
+| `SOLOMON_DOCUMENT_STORAGE_ROOT` | `<storage root>/documents` |
+| `SOLOMON_EXCEL_OUTPUT_ROOT` | `<storage root>/generated/excel` |
+| `SOLOMON_WORKSPACE_ROOT` | `workspace/` (git-ignored; created on first use) |
+| `SOLOMON_MEDIUM_RISK_POLICY` / `SOLOMON_HIGH_RISK_POLICY` | `ask` / `ask` (high: `ask` or `deny` only) |
+| `SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`, `SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS` | empty (comma-separated names) |
+| `SOLOMON_APPROVAL_TIMEOUT_S` | `120` (5–3600) |
+| `SOLOMON_AUDIT_MAX_BYTES` / `SOLOMON_AUDIT_BACKUPS` | `10485760` (10 MiB) / `10` |
+| `SOLOMON_API_TOKEN_FILE` | `$XDG_RUNTIME_DIR/solomon/api-token`, else `~/.local/state/solomon/api-token` |
+| `SOLOMON_MAX_DOCUMENT_BYTES` | 100 MiB |
+| `SOLOMON_LOG_DIR` | `logs/` |
 
-If both names are set, the `SOLOMON_` value wins (a warning is logged when they differ). Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`) stay in `launcher.py` (ADR-001). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
+The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`) stay in `launcher.py` (ADR-001). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
 
 ### 3.2 HTTP API
 
 | Method & path | Purpose | Persists | Status |
 |---|---|---|---|
-| `GET /health` | API + DB check, lists tool names and model URL | — | Implemented |
+| `GET /health` | API + DB check; `application: "SOLOMON"`, `model` (file name llama-server reports, without `.gguf`; `null` if the model server is down), tool names and model URL; the app shows `model` in its status badge | — | Implemented |
 | `GET /chats` | List conversations | — | Implemented |
 | `POST /chats` | Create conversation | DB | Implemented |
 | `PATCH /chats/{id}` | Rename | DB | Implemented |
@@ -190,7 +190,7 @@ Loop rules (identical for both endpoints):
 - The final answer is all assistant text of every round, in order (text written next to tool calls is streamed live and kept).
 - Text of the reserved last round is held back until it is known to be an answer; tool calls there are refused with the round-limit message, appended to the earlier text.
 - An empty (whitespace-only) last round is an error, even after earlier text: SSE sends `error` after the tokens already shown, nothing is saved; the non-streaming endpoint returns 502.
-- A tool call without an id gets `jarvis_tool_<round index>_<call index>` once; it is used in the transcript, for `execute_tool_call(call_id=...)` and in SSE events.
+- A tool call without an id gets `solomon_tool_<round index>_<call index>` once; it is used in the transcript, for `execute_tool_call(call_id=...)` and in SSE events.
 - Before 2.3 the non-streaming loop differed on these four points; the streaming behaviour was kept, with the empty-answer check tightened (approved 2026-12-17).
 
 - SSE event types (contract parsed by `frontend/lib/main.dart`): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`; added in 3.4: `approval_required` (`id`, `call_id`, `name`, `risk`, `reason`, `arguments` preview, `expires_in_s`, `round`) between `tool_start` and `tool_result`, and `approval_result` (`id`, `call_id`, `name`, `status` ∈ approved/denied/expired/cancelled).
@@ -280,7 +280,7 @@ Status: **Implemented**, no automated tests. No delete endpoint. `processing_sta
 ### 3.6 Excel engine (`backend/document_agent/excel/`)
 
 - `excel_engine.py` — `create_workbook_from_spec()` via **xlsxwriter**; limits: 25 sheets, 100 columns, 50 000 rows/sheet, formula ≤ 8192 chars; text beginning with `=` is written as a string (not a formula); charts (column/bar/line/pie/...), validations, conditional formats, freeze panes, autofilter.
-- `design_system.py` — "JARVIS Studio" formatting styles.
+- `design_system.py` — "SOLOMON Studio" formatting styles (workbooks created before the rename keep "JARVIS Studio" in their manifest; the name is only a label).
 - `validator.py` — copies the workbook to a temp dir, starts a dedicated headless LibreOffice with a throw-away profile, recalculates via UNO (`calculateAll()`, timeout 120 s), checks formula count unchanged, then replaces the original; inspects sheet names, formula count, error cells.
 - `tools.py` — model-facing wrappers; output path chosen by the tool (UUID directory), never by the model; spec size ≤ 750 KB; download URL built from `SOLOMON_PUBLIC_BASE_URL` (default `http://127.0.0.1:8001`).
 
@@ -328,20 +328,20 @@ Every DB call opens a new connection (no pool). Installed extensions: `plpgsql` 
 
 | File | Lines | Responsibility |
 |---|---|---|
-| `lib/main.dart` | 2385 | API client (`JarvisApi`, incl. `decideApproval`), models, entire chat UI: sidebar, persistent/temporary chats, SSE parsing, tool-activity feed (incl. `NEEDS APPROVAL` state), Markdown rendering, Excel download, health check |
+| `lib/main.dart` | 2425 | API client (`SolomonApi`, incl. `decideApproval`), models, entire chat UI: sidebar, persistent/temporary chats, SSE parsing, tool-activity feed (incl. `NEEDS APPROVAL` state), Markdown rendering, Excel download, health check |
 | `lib/approval_dialog.dart` | 172 | `ApprovalRequest` (parses `approval_required`) and the approval dialog: tool, risk, reason, arguments, countdown; *Allow once* / *Deny*; closes itself on expiry or when the backend reports the request resolved |
 | `lib/documents_api.dart` | 250 | Documents REST client |
 | `lib/api_auth.dart` | 89 | `ApiAuth`: reads the API token file (same path rule as the backend), adds `Authorization: Bearer`, re-reads the file and retries once after a 401 (backend restarted) |
 | `lib/documents_screen.dart` | 742 | Document library: upload, list, preview Markdown, download original |
-| `test/widget_test.dart` | 17 | Smoke widget test (app starts, key labels present) |
+| `test/widget_test.dart` | 39 | Smoke widget test (app starts, key labels present); model name from `/health` |
 | `test/approval_dialog_test.dart` | 146 | Event parsing and dialog behaviour (allow, deny, barrier, countdown, external resolve) |
 | `test/api_auth_test.dart` | 124 | Token path rule, reading, headers, retry after 401 |
 
-- Package `jarvis_app`, binary `jarvis_app`, application ID `com.example.jarvis_app`.
+- Package `solomon_app`, binary `solomon_app`, application ID `com.example.solomon_app`, window title "SOLOMON".
 - Backend URL `http://127.0.0.1:8001` hard-coded in two files.
 - Greeting text "Hello, Karim." is hard-coded.
 - Only the Linux platform is configured.
-- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 21/21 passing.
+- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 24/24 passing.
 - Every API call except `/health` goes through `ApiAuth.instance.send` (task 3.6).
 
 Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test and the approval dialog; the wiring of approval events in `main.dart` is checked by `flutter analyze` only, not by a GUI run.
@@ -384,15 +384,9 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | Self-improvement workflow | Not implemented |
 | Evaluation suite | Not implemented |
 
-## 8. Legacy `JARVIS` naming (inventory, not yet migrated)
+## 8. Legacy `JARVIS` naming
 
-~100 occurrences in 20 tracked files, including:
+Migrated on 2026-12-17 (branch `chore/rename-solomon`): environment variables (aliases removed), logger names, FastAPI title, `/health` `application`, system prompt, Excel design-system name, launcher messages, Flutter package/binary/application ID/classes/window title, tests and the desktop entry. Remaining on purpose:
 
-- environment variables `JARVIS_MODEL_BASE_URL`, `JARVIS_MODEL_NAME`, `JARVIS_DOCUMENT_STORAGE_ROOT`, `JARVIS_MAX_DOCUMENT_BYTES` — **migrated in 3.1** to `SOLOMON_*`; the old names remain deprecated aliases;
-- logger names `jarvis`, `jarvis.documents`; FastAPI title "JARVIS API"; `/health` field `"application": "JARVIS"`;
-- system prompt "You are JARVIS";
-- design system name "JARVIS Studio" (also written into workbook manifests);
-- Flutter package/binary `jarvis_app`, `com.example.jarvis_app`, classes `JarvisApi`, `JarvisApp`, `JarvisHome`;
-- launcher log prefix `[JARVIS]`; widget test assertions on the text "JARVIS".
-
-A migration plan is in `REFACTOR_ROADMAP.md`. No rename has been performed.
+- PostgreSQL database `jarvis_db` and its role — renamed in task 3.8 (migrations), owner decision;
+- historical text: commit messages, benchmark reports, log files, Excel manifests created before the rename, and mentions of the old path `~/JARVIS/` in this document.

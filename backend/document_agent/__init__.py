@@ -1,1 +1,1 @@
-"""JARVIS document-generation agents."""
+"""SOLOMON document-generation agents."""

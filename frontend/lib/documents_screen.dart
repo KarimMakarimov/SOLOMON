@@ -562,7 +562,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Add documents to JARVIS',
+                  'Add documents to SOLOMON',
                   style: TextStyle(
                     color: Color(0xFFE8EDF7),
                     fontSize: 15,

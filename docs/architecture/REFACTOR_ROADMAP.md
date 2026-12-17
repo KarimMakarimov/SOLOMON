@@ -48,7 +48,7 @@ ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done
 | 3.5 ✅ | *(Done 2026-12-17: `backend/security/audit.py` + `redaction.py`; owner decisions: JSONL file `logs/audit.jsonl` (hash chain, 0600, fsync), redacted argument values instead of keys only, rotation 10 MiB × 10; written only while the API runs, never from tests; 102 new tests incl. fake-secret redaction and tamper detection; e2e with GPT-OSS-20B: approval flow, rejected decisions and tool calls recorded, chain verified, no audit lines in the general log.)* Structured audit log with secret redaction. | Every tool call/decision appears; redaction test with fake secrets. | TD-21 |
 | 3.6 ✅ | *(Done 2026-12-17: exposure verified first (cross-site multipart upload reached the handler; DNS rebinding possible). `backend/security/api_access.py` + `frontend/lib/api_auth.dart`; owner decisions: token issued by the backend per start into `$XDG_RUNTIME_DIR/solomon/api-token`, `Host` check against DNS rebinding; also refuses `Sec-Fetch-Site` ≠ `none`; 108 new pytest tests + 10 Flutter tests; e2e with GPT-OSS-20B and a real browser page on another origin.)* API session token + `Origin` check. | Requests without token rejected; cross-origin upload test rejected (first verify current exposure, TD-09). | TD-09 |
 | 3.7 | Excel formula function allowlist; deny external references. First write a test proving or disproving `WEBSERVICE` network access. | Forbidden functions rejected with clear error; existing smoke tests pass. | TD-10 |
-| 3.8 | DB migrations baseline (current live schema) + connection pool. | Fresh DB created from migrations equals live schema. | TD-11 |
+| 3.8 | DB migrations baseline (current live schema) + connection pool; rename database `jarvis_db` and its role to SOLOMON names (owner decision, naming migration). | Fresh DB created from migrations equals live schema; `backend/.env` uses the new names. | TD-11, TD-19 |
 | 3.9 | Document storage consistency checker (report-only) and `DELETE /documents/{id}` behind approval. | Orphan from audit reported; delete requires approval and removes DB row + files. | TD-12 |
 | 3.10 | Document engine tests (parsers, upload limits, zip-bomb, path escape). | Coverage of all four formats with generated fixtures. | TD-20 |
 
@@ -109,15 +109,15 @@ ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done
 
 ## JARVIS → SOLOMON naming migration plan
 
-Performed as its own approved change set, after Phase 3.1 (settings) exists. Steps:
+*(Done 2026-12-17 in one change set, branch `chore/rename-solomon`, steps 1–5; owner decisions: remove the `JARVIS_*` aliases now, rename the database in 3.8, rename the desktop entry, show the loaded model in the UI badge.)* Steps:
 
-1. **Environment variables:** introduce `SOLOMON_*`; keep `JARVIS_*` as deprecated aliases with a warning; remove aliases one release later. *(Done in 3.1, except removing the aliases.)*
+1. **Environment variables:** introduce `SOLOMON_*`; keep `JARVIS_*` as deprecated aliases with a warning; remove aliases one release later. *(Done in 3.1; aliases removed in the naming migration.)*
 2. **Backend identifiers:** logger names, FastAPI title, `/health` `application` field, system prompt, launcher messages. `/health` field change is announced as API change.
 3. **Excel design system name:** new manifests use "SOLOMON Studio"; reader accepts old manifests unchanged (existing files in `storage/generated/excel` stay valid).
 4. **Flutter:** class names and UI text first; then package name `jarvis_app` → `solomon_app`, binary name and `APPLICATION_ID` (affects build output path and launcher `GUI_APP`; requires rebuild and launcher update in the same change).
 5. **Tests and docs** updated in the same change as each step.
 
-Not renamed: historical commit messages; user data on disk.
+Not renamed: historical commit messages; user data on disk; the PostgreSQL database `jarvis_db` and its role (task 3.8).
 
 ---
 

@@ -13,7 +13,7 @@ from document_agent.excel.tools import (
 
 def main() -> None:
     spec = {
-        "title": "JARVIS Excel Agent Test",
+        "title": "SOLOMON Excel Agent Test",
         "subject": "Excel tool integration smoke test",
         "sheets": [
             {

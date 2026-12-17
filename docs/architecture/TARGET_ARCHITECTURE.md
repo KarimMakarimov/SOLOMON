@@ -174,7 +174,7 @@ Modifying source code is a **high-risk** action and always goes through the appr
 
 ## 4. Configuration
 
-One typed settings model (Pydantic Settings), one file (e.g., `config/solomon.toml`) plus `.env` for secrets, read by both Runtime Manager and backend. Environment variables use the `SOLOMON_` prefix; legacy `JARVIS_` names are accepted as deprecated aliases during migration.
+One typed settings model (Pydantic Settings), one file (e.g., `config/solomon.toml`) plus `.env` for secrets, read by both Runtime Manager and backend. Environment variables use the `SOLOMON_` prefix.
 
 Key settings: model path, llama-server host/port/ctx/ngl/threads, API host/port, public base URL, storage and workspace roots, budgets, risk policy, logging.
 

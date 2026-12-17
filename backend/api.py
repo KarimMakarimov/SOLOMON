@@ -50,7 +50,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("solomon")
 
 # Host check, browser-request refusal and the per-start bearer token
 # (security/api_access.py, roadmap 3.6). The token is issued at start-up.
@@ -85,7 +85,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="JARVIS API",
+    title="SOLOMON API",
     description="Local AI Assistant Backend with a controlled tool-calling agent",
     version="0.3.0",
     lifespan=lifespan,
@@ -95,7 +95,7 @@ app.add_middleware(ApiAccessMiddleware, access=API_ACCESS)
 
 @app.get("/generated-files/excel/{workbook_id}")
 def download_generated_excel(workbook_id: str):
-    """Download an Excel workbook created by the controlled JARVIS tools."""
+    """Download an Excel workbook created by the controlled SOLOMON tools."""
     try:
         resolved = resolve_excel_workbook(workbook_id)
     except ValueError as exc:
@@ -123,7 +123,7 @@ client = OpenAI(
 SYSTEM_MESSAGE = {
     "role": "system",
     "content": (
-        "You are JARVIS, a helpful local AI assistant. "
+        "You are SOLOMON, a helpful local AI assistant. "
         "Answer clearly, accurately and naturally. "
         "Use the conversation history to understand context. "
         "When the user explicitly asks you to use a tool or function, "
@@ -588,9 +588,28 @@ def decide_approval(approval_id: str, body: ApprovalDecisionRequest):
 # HEALTH CHECK
 # ============================================================
 
+def loaded_model() -> str | None:
+    """Name of the model llama-server has loaded, e.g. ``gpt-oss-20b-MXFP4``.
+
+    llama-server reports the model file as the id; the UI shows this name
+    instead of a hard-coded one. ``None`` when the model server is down.
+    """
+
+    try:
+        models = client.with_options(timeout=3.0, max_retries=0).models.list()
+        model_id = models.data[0].id if models.data else None
+    except Exception:
+        logger.warning("Could not read the loaded model from %s", MODEL_BASE_URL)
+        return None
+    if not model_id:
+        return None
+    name = model_id.replace("\\", "/").rsplit("/", 1)[-1]
+    return name[: -len(".gguf")] if name.lower().endswith(".gguf") else name
+
+
 @app.get("/health")
 def health():
-    """Verify that FastAPI and PostgreSQL are available."""
+    """Verify that FastAPI and PostgreSQL are available; report the loaded model."""
 
     try:
         with get_connection() as connection:
@@ -599,7 +618,8 @@ def health():
         return {
             "status": "ok",
             "database": "connected",
-            "application": "JARVIS",
+            "application": "SOLOMON",
+            "model": loaded_model(),
             "model_base_url": MODEL_BASE_URL,
             "agent_tools": TOOL_REGISTRY.names(),
         }

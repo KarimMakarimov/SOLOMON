@@ -1,7 +1,7 @@
-"""JARVIS Studio visual system for generated Excel workbooks.
+"""SOLOMON Studio visual system for generated Excel workbooks.
 
 The design tokens are intentionally centralized so every workbook created by
-JARVIS uses the same visual language. Individual workbook specs can override
+SOLOMON uses the same visual language. Individual workbook specs can override
 column widths and number formats without changing the global theme.
 """
 

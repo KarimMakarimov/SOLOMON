@@ -38,7 +38,7 @@ build/
 # Operating system
 .DS_Store
 
-# JARVIS user data
+# SOLOMON user data
 /storage/documents/
 /storage/generated/
 /storage/temp/

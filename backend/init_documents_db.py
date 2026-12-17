@@ -74,7 +74,7 @@ def create_documents_table():
             ON documents(processing_status);
         """)
 
-    print("JARVIS documents table created successfully!")
+    print("SOLOMON documents table created successfully!")
 
 
 if __name__ == "__main__":

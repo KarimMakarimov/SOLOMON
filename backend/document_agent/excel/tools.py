@@ -1,4 +1,4 @@
-"""Safe, allowlisted Excel tools exposed to the JARVIS model agent."""
+"""Safe, allowlisted Excel tools exposed to the SOLOMON model agent."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def _safe_filename(value: Any) -> str:
         stem = stem[:-5]
     stem = _SAFE_FILENAME_CHARS.sub("", stem).strip(" ._-_")
     if not stem:
-        stem = "JARVIS_Workbook"
+        stem = "SOLOMON_Workbook"
     return f"{stem[:72]}.xlsx"
 
 
@@ -134,7 +134,7 @@ def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         manifest = {
             "workbook_id": workbook_id,
             "file_name": file_name,
-            "design_system": "JARVIS Studio",
+            "design_system": "SOLOMON Studio",
             "sheet_layouts": creation.get("sheet_layouts", []),
         }
         (workbook_dir / "manifest.json").write_text(
@@ -150,8 +150,8 @@ def _tool_create_excel_workbook(arguments: dict[str, Any]) -> dict[str, Any]:
         "file_name": file_name,
         "sheet_names": creation.get("sheet_names", []),
         "size_bytes": creation.get("size_bytes"),
-        "design_system": creation.get("design_system", "JARVIS Studio"),
-        "storage": "JARVIS generated Excel library",
+        "design_system": creation.get("design_system", "SOLOMON Studio"),
+        "storage": "SOLOMON generated Excel library",
         "download_url": f"{DOWNLOAD_BASE_URL}/{workbook_id}",
         "sheet_layouts": creation.get("sheet_layouts", []),
         "layout_note": (
@@ -294,7 +294,7 @@ EXCEL_TOOLS = [
         "function": {
             "name": "create_excel_workbook",
             "description": (
-                "Create a professionally formatted Excel workbook using JARVIS Studio. "
+                "Create a professionally formatted Excel workbook using SOLOMON Studio. "
                 "Design the workbook as a polished business deliverable: use meaningful sheet names, "
                 "clear titles and subtitles, readable column widths, appropriate number formats, "
                 "input/formula/total cell roles, filters, frozen headers, useful charts, and a summary "
@@ -338,7 +338,7 @@ EXCEL_TOOLS = [
         "type": "function",
         "function": {
             "name": "read_excel_workbook",
-            "description": "Read a compact preview of a previously generated JARVIS Excel workbook, including formulas and cached values. Use it to inspect the book before or after validation.",
+            "description": "Read a compact preview of a previously generated SOLOMON Excel workbook, including formulas and cached values. Use it to inspect the book before or after validation.",
             "parameters": {
                 "type": "object",
                 "properties": {

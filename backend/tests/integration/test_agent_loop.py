@@ -748,7 +748,7 @@ def test_http_temporary_chat_stream(install, http, tool_calls):
 #   C    a tool call without an id got different, mismatched ids.
 # Approved rules: the final text is all assistant text of every round; an
 # empty (after strip) final round is an error even after earlier text; a
-# missing id is replaced once by ``jarvis_tool_<round index>_<call index>``
+# missing id is replaced once by ``solomon_tool_<round index>_<call index>``
 # and used everywhere.
 # ---------------------------------------------------------------------------
 
@@ -876,22 +876,22 @@ def test_missing_tool_call_id_gets_one_consistent_fallback(install, saved, tool_
     if streaming:
         events = stream()
         assert [e["id"] for e in events if e.get("type") in ("tool_start", "tool_result")] == [
-            "jarvis_tool_0_0", "jarvis_tool_0_0", "jarvis_tool_0_1", "jarvis_tool_0_1",
-            "jarvis_tool_1_0", "jarvis_tool_1_0",
+            "solomon_tool_0_0", "solomon_tool_0_0", "solomon_tool_0_1", "solomon_tool_0_1",
+            "solomon_tool_1_0", "solomon_tool_1_0",
         ]
     else:
         assert api.generate_reply(HISTORY) == FINAL_AREA
 
-    assert [c["call_id"] for c in tool_calls] == ["jarvis_tool_0_0", "jarvis_tool_0_1", "jarvis_tool_1_0"]
+    assert [c["call_id"] for c in tool_calls] == ["solomon_tool_0_0", "solomon_tool_0_1", "solomon_tool_1_0"]
     assert fake.requests[2].messages == [
         api.SYSTEM_MESSAGE,
         *HISTORY,
-        assistant_calls(("jarvis_tool_0_0", "calculate_area", AREA_ARGS),
-                        ("jarvis_tool_0_1", "celsius_to_fahrenheit", F_ARGS)),
-        tool_message("jarvis_tool_0_0", "calculate_area", AREA_RESULT),
-        tool_message("jarvis_tool_0_1", "celsius_to_fahrenheit", F_RESULT),
-        assistant_calls(("jarvis_tool_1_0", "calculate_area", AREA_ARGS)),
-        tool_message("jarvis_tool_1_0", "calculate_area", AREA_RESULT),
+        assistant_calls(("solomon_tool_0_0", "calculate_area", AREA_ARGS),
+                        ("solomon_tool_0_1", "celsius_to_fahrenheit", F_ARGS)),
+        tool_message("solomon_tool_0_0", "calculate_area", AREA_RESULT),
+        tool_message("solomon_tool_0_1", "celsius_to_fahrenheit", F_RESULT),
+        assistant_calls(("solomon_tool_1_0", "calculate_area", AREA_ARGS)),
+        tool_message("solomon_tool_1_0", "calculate_area", AREA_RESULT),
     ]
 
 

@@ -6,33 +6,31 @@ environment.
 
 Values come from the process environment, then from ``backend/.env`` when
 python-dotenv is available (existing variables win), then from the defaults
-below. Variables use the ``SOLOMON_`` prefix. The old ``JARVIS_`` names that
-existed before task 3.1 are still accepted as deprecated aliases; using one
-logs a warning. If both names are set, the ``SOLOMON_`` value wins.
+below. Variables use the ``SOLOMON_`` prefix.
 
 Database credentials keep their ``DB_*`` names in ``backend/.env`` and are
 read by ``database.py``; they are not part of this module.
 
-| Setting | Variable (legacy alias) | Default |
+| Setting | Variable | Default |
 |---|---|---|
 | ``llama_host`` | ``SOLOMON_LLAMA_HOST`` | ``127.0.0.1`` |
 | ``llama_port`` | ``SOLOMON_LLAMA_PORT`` | ``8080`` |
 | ``llama_dir`` | ``SOLOMON_LLAMA_DIR`` | ``~/Projects/llama.cpp`` |
 | ``model_path`` | ``SOLOMON_MODEL_PATH`` | ``<root>/models/gpt-oss-20b-MXFP4.gguf`` |
-| ``model_base_url`` | ``SOLOMON_MODEL_BASE_URL`` (``JARVIS_MODEL_BASE_URL``) | ``http://<llama_host>:<llama_port>/v1`` |
-| ``model_name`` | ``SOLOMON_MODEL_NAME`` (``JARVIS_MODEL_NAME``) | ``local-model`` |
+| ``model_base_url`` | ``SOLOMON_MODEL_BASE_URL`` | ``http://<llama_host>:<llama_port>/v1`` |
+| ``model_name`` | ``SOLOMON_MODEL_NAME`` | ``local-model`` |
 | ``api_host`` | ``SOLOMON_API_HOST`` | ``127.0.0.1`` |
 | ``api_port`` | ``SOLOMON_API_PORT`` | ``8001`` |
 | ``public_base_url`` | ``SOLOMON_PUBLIC_BASE_URL`` | ``http://<api_host>:<api_port>`` |
 | ``storage_root`` | ``SOLOMON_STORAGE_ROOT`` | ``<root>/storage`` |
-| ``document_storage_root`` | ``SOLOMON_DOCUMENT_STORAGE_ROOT`` (``JARVIS_DOCUMENT_STORAGE_ROOT``) | ``<storage_root>/documents`` |
+| ``document_storage_root`` | ``SOLOMON_DOCUMENT_STORAGE_ROOT`` | ``<storage_root>/documents`` |
 | ``excel_output_root`` | ``SOLOMON_EXCEL_OUTPUT_ROOT`` | ``<storage_root>/generated/excel`` |
 | ``workspace_root`` | ``SOLOMON_WORKSPACE_ROOT`` | ``<root>/workspace`` |
 | ``approval_timeout_s`` | ``SOLOMON_APPROVAL_TIMEOUT_S`` | ``120`` |
 | ``api_token_file`` | ``SOLOMON_API_TOKEN_FILE`` | ``$XDG_RUNTIME_DIR/solomon/api-token``, else ``~/.local/state/solomon/api-token`` |
 | ``audit_max_bytes`` | ``SOLOMON_AUDIT_MAX_BYTES`` | ``10485760`` (10 MiB) |
 | ``audit_backups`` | ``SOLOMON_AUDIT_BACKUPS`` | ``10`` |
-| ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` (``JARVIS_MAX_DOCUMENT_BYTES``) | ``104857600`` (100 MiB) |
+| ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` | ``104857600`` (100 MiB) |
 | ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
@@ -52,7 +50,6 @@ Low-risk tools are allowed. The rules can only make the policy stricter.
 from __future__ import annotations
 
 import functools
-import logging
 import os
 import re
 from collections.abc import Mapping
@@ -61,22 +58,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-logger = logging.getLogger("solomon.settings")
-
 BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND_DIR.parent
 DOTENV_PATH = BACKEND_DIR / ".env"
 
 PREFIX = "SOLOMON_"
-LEGACY_PREFIX = "JARVIS_"
-
-# Settings whose JARVIS_* name existed before task 3.1.
-LEGACY_NAMES = frozenset({
-    "MODEL_BASE_URL",
-    "MODEL_NAME",
-    "DOCUMENT_STORAGE_ROOT",
-    "MAX_DOCUMENT_BYTES",
-})
 
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -130,7 +116,7 @@ class Settings:
 
 
 class _Reader:
-    """Looks up ``SOLOMON_<NAME>`` and, for legacy names, ``JARVIS_<NAME>``."""
+    """Looks up ``SOLOMON_<NAME>`` in the environment."""
 
     def __init__(self, environ: Mapping[str, str]) -> None:
         self._environ = environ
@@ -138,21 +124,9 @@ class _Reader:
     def raw(self, name: str) -> tuple[str, str] | None:
         """Return ``(variable, value)`` for a non-empty setting, or ``None``."""
 
-        primary = PREFIX + name
-        value = self._environ.get(primary, "").strip()
-        legacy = LEGACY_PREFIX + name if name in LEGACY_NAMES else None
-        legacy_value = self._environ.get(legacy, "").strip() if legacy else ""
-
-        if value:
-            if legacy_value and legacy_value != value:
-                logger.warning(
-                    "Both %s and deprecated %s are set; using %s.", primary, legacy, primary
-                )
-            return primary, value
-        if legacy_value:
-            logger.warning("%s is deprecated; rename it to %s.", legacy, primary)
-            return legacy, legacy_value
-        return None
+        variable = PREFIX + name
+        value = self._environ.get(variable, "").strip()
+        return (variable, value) if value else None
 
     def text(self, name: str, default: str) -> str:
         found = self.raw(name)

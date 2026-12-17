@@ -101,7 +101,7 @@ def test_unexpected_exception_is_hidden(caplog):
     def handler(arguments):
         raise RuntimeError("internal path /secret/location")
 
-    with caplog.at_level(logging.ERROR, logger="jarvis"):
+    with caplog.at_level(logging.ERROR, logger="solomon"):
         result = _executor(_spec(handler=handler)).execute("echo", {"text": "x"})
     assert result.error.code == ToolErrorCode.INTERNAL_ERROR
     assert result.to_model_payload()["error"] == "Tool execution failed."
@@ -180,7 +180,7 @@ def test_tool_rule_asks_with_neutral_message():
 
 
 def test_unknown_rule_targets_are_logged(caplog):
-    with caplog.at_level(logging.WARNING, logger="jarvis"):
+    with caplog.at_level(logging.WARNING, logger="solomon"):
         ToolExecutor(
             ToolRegistry([_spec()]),
             permissions=PermissionManager(PermissionPolicy(

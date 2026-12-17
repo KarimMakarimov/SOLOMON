@@ -1,4 +1,4 @@
-"""Quick end-to-end test for the first JARVIS Excel Engine milestone."""
+"""Quick end-to-end test for the first SOLOMON Excel Engine milestone."""
 
 from pathlib import Path
 import json
@@ -10,10 +10,10 @@ from document_agent.excel import create_workbook_from_spec, validate_workbook
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="jarvis_excel_test_") as temp_dir:
-        output = Path(temp_dir) / "jarvis_studio_smoke_test.xlsx"
+    with tempfile.TemporaryDirectory(prefix="solomon_excel_test_") as temp_dir:
+        output = Path(temp_dir) / "solomon_studio_smoke_test.xlsx"
         spec = {
-            "title": "JARVIS Studio — Robotics Company Plan",
+            "title": "SOLOMON Studio — Robotics Company Plan",
             "subject": "Excel Engine smoke test",
             "sheets": [
                 {

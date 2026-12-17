@@ -1,4 +1,4 @@
-# jarvis_app
+# solomon_app
 
 A new Flutter project.
 

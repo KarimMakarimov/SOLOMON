@@ -22,7 +22,7 @@ from document_engine.documents_repository import (
 )
 
 
-logger = logging.getLogger("jarvis.documents")
+logger = logging.getLogger("solomon.documents")
 
 router = APIRouter(
     prefix="/documents",
@@ -35,7 +35,7 @@ router = APIRouter(
 # ============================================================
 
 # Paths and limits come from settings.py (SOLOMON_DOCUMENT_STORAGE_ROOT,
-# SOLOMON_MAX_DOCUMENT_BYTES; JARVIS_* names are deprecated aliases).
+# SOLOMON_MAX_DOCUMENT_BYTES; SOLOMON_* names are deprecated aliases).
 STORAGE_ROOT = get_settings().document_storage_root
 
 TEMP_ROOT = STORAGE_ROOT / ".tmp"

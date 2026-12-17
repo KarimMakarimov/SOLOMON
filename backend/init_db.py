@@ -46,7 +46,7 @@ def create_tables():
             );
         """)
 
-    print("JARVIS database tables created successfully!")
+    print("SOLOMON database tables created successfully!")
 
 
 if __name__ == "__main__":

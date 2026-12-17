@@ -50,7 +50,7 @@ FRONTEND_BUNDLE = (
     ROOT / "frontend" / "build" / "linux" /
     "x64" / "release" / "bundle"
 )
-GUI_APP = FRONTEND_BUNDLE / "jarvis_app"
+GUI_APP = FRONTEND_BUNDLE / "solomon_app"
 
 LOG_DIR = SETTINGS.log_dir
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -129,7 +129,7 @@ def check_files():
         "llama-server": LLAMA_SERVER,
         "model": MODEL,
         "Python environment": PYTHON,
-        "JARVIS desktop application": GUI_APP,
+        "SOLOMON desktop application": GUI_APP,
     }
 
     for name, path in required.items():
@@ -176,13 +176,13 @@ def start_process(name, command, cwd):
     processes[name] = process
     log_handles[name] = log_file
 
-    print(f"[JARVIS] Started {name}. PID: {process.pid}")
+    print(f"[SOLOMON] Started {name}. PID: {process.pid}")
 
     return process
 
 
 def wait_for_service(name, process, url, timeout):
-    print(f"[JARVIS] Waiting for {name}...")
+    print(f"[SOLOMON] Waiting for {name}...")
 
     deadline = time.monotonic() + timeout
 
@@ -201,7 +201,7 @@ def wait_for_service(name, process, url, timeout):
             ) as response:
 
                 if response.status == 200:
-                    print(f"[JARVIS] {name} is ready.")
+                    print(f"[SOLOMON] {name} is ready.")
                     return
 
         except Exception:
@@ -221,7 +221,7 @@ def stop_process(name):
     if process is None or process.poll() is not None:
         return
 
-    print(f"[JARVIS] Stopping {name}...")
+    print(f"[SOLOMON] Stopping {name}...")
 
     try:
         os.killpg(process.pid, signal.SIGTERM)
@@ -276,8 +276,8 @@ def main():
         )
 
         # 3. Open the desktop application.
-        print("[JARVIS] All systems are ready.")
-        print("[JARVIS] Opening desktop application...")
+        print("[SOLOMON] All systems are ready.")
+        print("[SOLOMON] Opening desktop application...")
 
         gui = start_process(
             "desktop",
@@ -287,15 +287,15 @@ def main():
 
         gui.wait()
 
-        print("[JARVIS] Desktop application closed.")
+        print("[SOLOMON] Desktop application closed.")
 
     except KeyboardInterrupt:
-        print("\n[JARVIS] Shutdown requested.")
+        print("\n[SOLOMON] Shutdown requested.")
 
     except Exception:
-        print("[JARVIS] Startup error:")
+        print("[SOLOMON] Startup error:")
         traceback.print_exc()
-        print(f"[JARVIS] Check logs in: {LOG_DIR}")
+        print(f"[SOLOMON] Check logs in: {LOG_DIR}")
 
     finally:
         # Stop GUI first, then backend, then model.
@@ -306,7 +306,7 @@ def main():
         for handle in log_handles.values():
             handle.close()
 
-        print("[JARVIS] All managed processes stopped.")
+        print("[SOLOMON] All managed processes stopped.")
 
 
 if __name__ == "__main__":

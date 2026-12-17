@@ -19,7 +19,7 @@ import 'documents_screen.dart';
 // API CLIENT
 // ============================================================
 
-class JarvisApi {
+class SolomonApi {
   static const String baseUrl = 'http://127.0.0.1:8001';
 
   static const Map<String, String> headers = {
@@ -332,19 +332,33 @@ class ChatMessage {
 // APPLICATION
 // ============================================================
 
-void main() {
-  runApp(const JarvisApp());
+/// Model name from a `GET /health` body, or null if absent or malformed.
+String? modelNameFromHealth(String body) {
+  try {
+    final decoded = jsonDecode(body);
+    if (decoded is Map && decoded['model'] is String) {
+      final name = (decoded['model'] as String).trim();
+      return name.isEmpty ? null : name;
+    }
+  } catch (_) {
+    // Older backends or malformed bodies: no model name.
+  }
+  return null;
 }
 
-class JarvisApp extends StatelessWidget {
-  const JarvisApp({super.key, this.initializeBackend = true});
+void main() {
+  runApp(const SolomonApp());
+}
+
+class SolomonApp extends StatelessWidget {
+  const SolomonApp({super.key, this.initializeBackend = true});
 
   final bool initializeBackend;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'JARVIS',
+      title: 'SOLOMON',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -358,7 +372,7 @@ class JarvisApp extends StatelessWidget {
       builder: (context, child) {
         return MaterialUiCompatibilityBridge(child: child!);
       },
-      home: JarvisHome(initializeBackend: initializeBackend),
+      home: SolomonHome(initializeBackend: initializeBackend),
     );
   }
 }
@@ -367,16 +381,16 @@ class JarvisApp extends StatelessWidget {
 // HOME SCREEN
 // ============================================================
 
-class JarvisHome extends StatefulWidget {
-  const JarvisHome({super.key, this.initializeBackend = true});
+class SolomonHome extends StatefulWidget {
+  const SolomonHome({super.key, this.initializeBackend = true});
 
   final bool initializeBackend;
 
   @override
-  State<JarvisHome> createState() => _JarvisHomeState();
+  State<SolomonHome> createState() => _SolomonHomeState();
 }
 
-class _JarvisHomeState extends State<JarvisHome> {
+class _SolomonHomeState extends State<SolomonHome> {
   final TextEditingController _controller = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
@@ -393,6 +407,8 @@ class _JarvisHomeState extends State<JarvisHome> {
   bool _loading = true;
   bool _sending = false;
   bool _backendAvailable = false;
+  // Model reported by GET /health (llama-server's loaded model file).
+  String? _modelName;
   bool _showDocuments = false;
 
   String? _connectionError;
@@ -422,19 +438,21 @@ class _JarvisHomeState extends State<JarvisHome> {
   Future<void> _initialize() async {
     try {
       final response = await http
-          .get(Uri.parse('${JarvisApi.baseUrl}/health'))
+          .get(Uri.parse('${SolomonApi.baseUrl}/health'))
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode != 200) {
         throw Exception('Backend health check failed.');
       }
+      final model = modelNameFromHealth(response.body);
 
-      final chats = await JarvisApi.getChats();
+      final chats = await SolomonApi.getChats();
 
       if (!mounted) return;
 
       setState(() {
         _chats = chats.map((item) => ChatItem.fromJson(item)).toList();
+        _modelName = model;
 
         _backendAvailable = true;
         _loading = false;
@@ -452,7 +470,7 @@ class _JarvisHomeState extends State<JarvisHome> {
   }
 
   Future<void> _refreshChats() async {
-    final result = await JarvisApi.getChats();
+    final result = await SolomonApi.getChats();
 
     if (!mounted) return;
 
@@ -491,7 +509,7 @@ class _JarvisHomeState extends State<JarvisHome> {
     });
 
     try {
-      final result = await JarvisApi.getMessages(chat.id);
+      final result = await SolomonApi.getMessages(chat.id);
 
       if (!mounted) return;
 
@@ -849,7 +867,7 @@ class _JarvisHomeState extends State<JarvisHome> {
     }
 
     try {
-      await JarvisApi.renameChat(chat.id, title);
+      await SolomonApi.renameChat(chat.id, title);
       await _refreshChats();
     } catch (error) {
       _showError(error);
@@ -894,7 +912,7 @@ class _JarvisHomeState extends State<JarvisHome> {
     if (confirmed != true || !mounted) return;
 
     try {
-      await JarvisApi.deleteChat(chat.id);
+      await SolomonApi.deleteChat(chat.id);
 
       if (!mounted) return;
 
@@ -1104,7 +1122,7 @@ class _JarvisHomeState extends State<JarvisHome> {
 
     try {
       if (wasTemporary) {
-        await JarvisApi.streamTemporaryMessage(
+        await SolomonApi.streamTemporaryMessage(
           text,
           temporaryHistory,
           documentIds: documentIds,
@@ -1112,8 +1130,8 @@ class _JarvisHomeState extends State<JarvisHome> {
           onEvent: onEvent,
         );
       } else {
-        _activeChatId ??= await JarvisApi.createChat();
-        await JarvisApi.streamPersistentMessage(
+        _activeChatId ??= await SolomonApi.createChat();
+        await SolomonApi.streamPersistentMessage(
           _activeChatId!,
           text,
           documentIds: documentIds,
@@ -1169,7 +1187,7 @@ class _JarvisHomeState extends State<JarvisHome> {
     // null: the dialog timed out or the request was resolved elsewhere.
     if (approve == null || !mounted) return;
     try {
-      await JarvisApi.decideApproval(request.id, approve: approve);
+      await SolomonApi.decideApproval(request.id, approve: approve);
     } catch (error) {
       _showError(error);
     }
@@ -1209,7 +1227,7 @@ class _JarvisHomeState extends State<JarvisHome> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('JARVIS error: $error'),
+        content: Text('SOLOMON error: $error'),
         backgroundColor: Colors.red.shade900,
       ),
     );
@@ -1230,7 +1248,7 @@ class _JarvisHomeState extends State<JarvisHome> {
 
     final rawFileName = result['file_name']?.toString().trim();
     final fileName = (rawFileName == null || rawFileName.isEmpty)
-        ? 'JARVIS_workbook.xlsx'
+        ? 'SOLOMON_workbook.xlsx'
         : rawFileName;
 
     setState(() => _downloadingWorkbookIds.add(workbookId));
@@ -1239,7 +1257,7 @@ class _JarvisHomeState extends State<JarvisHome> {
       // Build the URL from our trusted local backend address and the workbook ID.
       // Do not download arbitrary URLs returned by a model/tool.
       final downloadUri = Uri.parse(
-        '${JarvisApi.baseUrl}/generated-files/excel/${Uri.encodeComponent(workbookId)}',
+        '${SolomonApi.baseUrl}/generated-files/excel/${Uri.encodeComponent(workbookId)}',
       );
 
       final response = await ApiAuth.instance
@@ -1249,7 +1267,7 @@ class _JarvisHomeState extends State<JarvisHome> {
       if (response.statusCode != 200) {
         throw Exception(
           'The backend could not provide the workbook '
-          '(HTTP ${response.statusCode}): ${JarvisApi.errorMessage(response)}',
+          '(HTTP ${response.statusCode}): ${SolomonApi.errorMessage(response)}',
         );
       }
 
@@ -1331,7 +1349,7 @@ class _JarvisHomeState extends State<JarvisHome> {
               Icon(Icons.auto_awesome, size: 27),
               SizedBox(width: 10),
               Text(
-                'JARVIS',
+                'SOLOMON',
                 style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.bold,
@@ -1580,7 +1598,9 @@ class _JarvisHomeState extends State<JarvisHome> {
             icon: _backendAvailable
                 ? Icons.circle
                 : Icons.warning_amber_rounded,
-            label: _backendAvailable ? 'Qwen3.5 · Local' : 'Offline',
+            label: _backendAvailable
+                ? '${_modelName ?? 'Model unavailable'} · Local'
+                : 'Offline',
             color: _backendAvailable
                 ? const Color(0xFF66D9AE)
                 : Colors.orangeAccent,
@@ -1636,7 +1656,7 @@ class _JarvisHomeState extends State<JarvisHome> {
 
               const SizedBox(height: 15),
 
-              const Text('Cannot connect to JARVIS Backend'),
+              const Text('Cannot connect to SOLOMON Backend'),
 
               const SizedBox(height: 10),
 
@@ -1890,7 +1910,7 @@ class _JarvisHomeState extends State<JarvisHome> {
                                 child: Row(
                                   children: [
                                     const Text(
-                                      'JARVIS',
+                                      'SOLOMON',
                                       style: TextStyle(
                                         color: Color(0xFFE5EAF4),
                                         fontSize: 12,
@@ -2227,7 +2247,7 @@ class _JarvisHomeState extends State<JarvisHome> {
     final workbookId = result['workbook_id']?.toString() ?? '';
     final rawName = result['file_name']?.toString().trim();
     final fileName = (rawName == null || rawName.isEmpty)
-        ? 'JARVIS_workbook.xlsx'
+        ? 'SOLOMON_workbook.xlsx'
         : rawName;
     final sizeValue = result['size_bytes'];
     final sizeBytes = sizeValue is num
@@ -2362,7 +2382,7 @@ class _JarvisHomeState extends State<JarvisHome> {
                           enabled: !_sending && _backendAvailable,
                           onSubmitted: (_) => _sendMessage(),
                           decoration: const InputDecoration(
-                            hintText: 'Ask JARVIS anything...',
+                            hintText: 'Ask SOLOMON anything...',
                             border: InputBorder.none,
                           ),
                         ),

@@ -25,7 +25,7 @@ def get_connection():
 if __name__ == "__main__":
     try:
         with get_connection() as connection:
-            print("JARVIS database connected successfully!")
+            print("SOLOMON database connected successfully!")
 
     except Exception as error:
         print(f"Database connection failed: {error}")

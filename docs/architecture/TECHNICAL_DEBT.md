@@ -33,7 +33,7 @@
 | TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
-| TD-19 | Legacy JARVIS naming | S3 | Naming | migration plan |
+| TD-19 | Legacy JARVIS naming | S3 | Naming | ✅ resolved (except DB name, 3.8) |
 | TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
 | TD-21 | Logs: no rotation, no structure, mixed locations — **audit part resolved in 3.5** | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
@@ -161,6 +161,8 @@
 ### TD-19 — Legacy JARVIS naming (S3)
 - **Verified:** ~100 occurrences in 20 tracked files (see `CURRENT_ARCHITECTURE.md` §8).
 - **Fix:** staged migration with backward-compatible environment variable aliases (see `REFACTOR_ROADMAP.md`).
+
+> **Resolution (2026-12-17, branch `chore/rename-solomon`):** all code, tests, docs, the Flutter package/binary and the desktop entry use SOLOMON; the `JARVIS_*` variable aliases are removed. Left: the PostgreSQL database `jarvis_db` and its role, renamed with migrations in task 3.8 (owner decision).
 
 ### TD-20 — Document engine has no automated tests (S2)
 - **Fix:** fixture documents (small PDF/DOCX/PPTX/XLSX generated in tests), parser unit tests, path-escape and zip-bomb tests, context-builder tests.

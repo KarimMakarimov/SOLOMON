@@ -16,7 +16,7 @@ Rules:
   the reserved last round is held back until it is known to be an answer;
 * an empty (whitespace-only) last round is an ``EmptyModelResponse``, even if
   earlier rounds had text;
-* a tool call without an id gets ``jarvis_tool_<round index>_<call index>``
+* a tool call without an id gets ``solomon_tool_<round index>_<call index>``
   once, used in the transcript, for execution and in events;
 * the open model turn is always closed, also when the consumer stops early
   (``GeneratorExit``);
@@ -48,7 +48,7 @@ from .events import (
 from .model import ChatModel, ModelTurn
 
 
-logger = logging.getLogger("jarvis.agent")
+logger = logging.getLogger("solomon.agent")
 
 ROUND_LIMIT_REPLY = (
     "I've reached the maximum number of tool-use rounds "
@@ -143,7 +143,7 @@ def run_agent(
                 return
 
             calls = [
-                (call.id or f"jarvis_tool_{round_index}_{position}", call)
+                (call.id or f"solomon_tool_{round_index}_{position}", call)
                 for position, call in enumerate(tool_calls)
             ]
             messages.append({

@@ -23,7 +23,7 @@ from .registry import ToolRegistry
 from .spec import ToolError, ToolErrorCode, ToolResult, ToolSpec
 
 
-logger = logging.getLogger("jarvis")
+logger = logging.getLogger("solomon")
 
 MAX_ERROR_MESSAGE_CHARS = 500
 MAX_LOGGED_NAME_CHARS = 80

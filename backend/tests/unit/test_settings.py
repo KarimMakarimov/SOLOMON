@@ -1,4 +1,4 @@
-"""Tests for settings.py: defaults, SOLOMON_* names, JARVIS_* aliases, validation."""
+"""Tests for settings.py: defaults, SOLOMON_* names, validation."""
 
 from __future__ import annotations
 
@@ -103,24 +103,7 @@ def test_paths_expand_home(monkeypatch, tmp_path):
 
 
 def test_empty_values_mean_not_set():
-    assert load_settings({"SOLOMON_API_PORT": "  ", "JARVIS_MODEL_NAME": ""}) == load_settings({})
-
-
-@pytest.mark.parametrize(
-    ("name", "setting", "value", "expected"),
-    [
-        ("MODEL_BASE_URL", "model_base_url", "http://other:1/v1", "http://other:1/v1"),
-        ("MODEL_NAME", "model_name", "legacy-model", "legacy-model"),
-        ("DOCUMENT_STORAGE_ROOT", "document_storage_root", "/tmp/legacy-docs", Path("/tmp/legacy-docs")),
-        ("MAX_DOCUMENT_BYTES", "max_document_bytes", "2048", 2048),
-    ],
-)
-def test_legacy_jarvis_names_work_and_warn(caplog, name, setting, value, expected):
-    with caplog.at_level(logging.WARNING, logger="solomon.settings"):
-        s = load_settings({f"JARVIS_{name}": value})
-
-    assert getattr(s, setting) == expected
-    assert f"JARVIS_{name} is deprecated; rename it to SOLOMON_{name}." in caplog.messages
+    assert load_settings({"SOLOMON_API_PORT": "  ", "SOLOMON_MODEL_NAME": ""}) == load_settings({})
 
 
 @pytest.mark.parametrize(
@@ -140,34 +123,13 @@ def test_solomon_names_work_without_warning(caplog, name, setting, value, expect
     assert caplog.messages == []
 
 
-def test_solomon_name_wins_over_legacy_alias(caplog):
-    with caplog.at_level(logging.WARNING, logger="solomon.settings"):
-        s = load_settings({"SOLOMON_MODEL_NAME": "new", "JARVIS_MODEL_NAME": "old"})
-
-    assert s.model_name == "new"
-    assert caplog.messages == [
-        "Both SOLOMON_MODEL_NAME and deprecated JARVIS_MODEL_NAME are set; using SOLOMON_MODEL_NAME."
-    ]
-
-
-def test_equal_values_under_both_names_do_not_warn(caplog):
-    with caplog.at_level(logging.WARNING, logger="solomon.settings"):
-        load_settings({"SOLOMON_MODEL_NAME": "same", "JARVIS_MODEL_NAME": "same"})
-
-    assert caplog.messages == []
-
-
-def test_new_settings_have_no_jarvis_alias():
-    assert load_settings({"JARVIS_API_PORT": "9999"}).api_port == 8001
-
-
 @pytest.mark.parametrize(
     ("variable", "value", "message"),
     [
         ("SOLOMON_API_PORT", "eighty", "SOLOMON_API_PORT must be an integer, got 'eighty'."),
         ("SOLOMON_LLAMA_PORT", "0", "SOLOMON_LLAMA_PORT must be between 1 and 65535, got 0."),
         ("SOLOMON_API_PORT", "70000", "SOLOMON_API_PORT must be between 1 and 65535, got 70000."),
-        ("JARVIS_MAX_DOCUMENT_BYTES", "-1", "JARVIS_MAX_DOCUMENT_BYTES must be between 1 and 10737418240, got -1."),
+        ("SOLOMON_MAX_DOCUMENT_BYTES", "-1", "SOLOMON_MAX_DOCUMENT_BYTES must be between 1 and 10737418240, got -1."),
         ("SOLOMON_MODEL_BASE_URL", "ftp://x/v1", "SOLOMON_MODEL_BASE_URL must be an http(s) URL, got 'ftp://x/v1'."),
         ("SOLOMON_PUBLIC_BASE_URL", "localhost:8001", "SOLOMON_PUBLIC_BASE_URL must be an http(s) URL, got 'localhost:8001'."),
         ("SOLOMON_API_HOST", "http://x", "SOLOMON_API_HOST must be a host name or IP address, got 'http://x'."),

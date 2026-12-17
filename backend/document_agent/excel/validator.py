@@ -119,7 +119,7 @@ finally:
 print("RECALCULATED")
 '''
 
-    with tempfile.TemporaryDirectory(prefix="jarvis_lo_uno_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="solomon_lo_uno_") as temp_dir:
         temp_root = Path(temp_dir)
         working_copy = temp_root / target.name
         profile_dir = temp_root / "lo_profile"
@@ -127,7 +127,7 @@ print("RECALCULATED")
         shutil.copy2(target, working_copy)
         profile_dir.mkdir()
         script_path.write_text(uno_client, encoding="utf-8")
-        pipe_name = f"jarvis_{uuid.uuid4().hex}"
+        pipe_name = f"solomon_{uuid.uuid4().hex}"
         command = [
             executable,
             "--headless",
