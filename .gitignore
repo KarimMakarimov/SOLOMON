@@ -37,3 +37,14 @@ build/
 
 # Operating system
 .DS_Store
+
+# JARVIS user data
+/storage/documents/
+/storage/generated/
+/storage/temp/
+
+# Python backups
+*.backup
+*.backup.*
+*.before_*
+*.backup-before-*
