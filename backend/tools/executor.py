@@ -14,15 +14,16 @@ from typing import Any
 
 from jsonschema.exceptions import best_match
 
+from security import audit
 from security.approvals import ApprovalRequest, ApprovalStatus, arguments_digest
 from security.permissions import Decision, PermissionManager, PolicyDecision
+from security.redaction import redact_text
 
 from .registry import ToolRegistry
 from .spec import ToolError, ToolErrorCode, ToolResult, ToolSpec
 
 
 logger = logging.getLogger("jarvis")
-audit_logger = logging.getLogger("solomon.audit")
 
 MAX_ERROR_MESSAGE_CHARS = 500
 MAX_LOGGED_NAME_CHARS = 80
@@ -177,7 +178,7 @@ class ToolExecutor:
                 ToolErrorCode.TOOL_ERROR,
                 _truncate(str(error)),
             )
-            logger.warning("Tool call rejected (%s): %s", outcome.tool, error)
+            logger.warning("Tool call rejected (%s): %s", outcome.tool, redact_text(_truncate(str(error))))
 
         except Exception:
             outcome = self._failure(
@@ -189,7 +190,7 @@ class ToolExecutor:
             )
             logger.exception("Unexpected error while executing tool: %s", outcome.tool)
 
-        self._audit(outcome, spec, arguments, policy, approval)
+        self._audit(outcome, spec, arguments, policy, approval, raw_arguments)
         if outcome.ok:
             logger.info("Tool executed: %s", outcome.tool)
         return outcome
@@ -319,13 +320,13 @@ class ToolExecutor:
         with self._abandoned_lock:
             self._abandoned_runs -= 1
         error = future.exception()
-        audit_logger.info(json.dumps({
-            "event": "abandoned_tool_call_finished",
-            "call_id": call_id,
-            "tool": tool,
-            "ok": error is None,
-            "error_type": type(error).__name__ if error else None,
-        }))
+        audit.record(
+            "abandoned_tool_call_finished",
+            call_id=call_id,
+            tool=tool,
+            ok=error is None,
+            error_type=type(error).__name__ if error else None,
+        )
         logger.warning(
             "Abandoned tool %s (%s) finished after its timeout (ok=%s).",
             tool,
@@ -387,10 +388,11 @@ class ToolExecutor:
         arguments: dict[str, Any] | None,
         policy: PolicyDecision | None = None,
         approval: ApprovalRequest | None = None,
+        raw_arguments: Any = None,
     ) -> None:
-        # Argument values may contain user data; only keys are recorded.
+        # Argument values are recorded after secret redaction and truncation
+        # (security.redaction); the raw text only when it could not be parsed.
         record = {
-            "event": "tool_call",
             "call_id": outcome.call_id,
             "tool": outcome.tool,
             "registered": spec is not None,
@@ -401,11 +403,15 @@ class ToolExecutor:
             "approval_id": approval.id if approval else None,
             "approval_status": approval.status.value if approval else None,
             "argument_keys": sorted(arguments) if arguments is not None else None,
+            "arguments": arguments,
             "ok": outcome.ok,
             "error_code": outcome.error.code.value if outcome.error else None,
+            "error_message": outcome.error.message if outcome.error else None,
             "duration_ms": outcome.duration_ms,
         }
-        audit_logger.info(json.dumps(record, ensure_ascii=False))
+        if arguments is None and raw_arguments not in (None, ""):
+            record["raw_arguments"] = raw_arguments if isinstance(raw_arguments, str) else repr(raw_arguments)
+        audit.record("tool_call", **record)
 
 
 class _ToolFailure(Exception):

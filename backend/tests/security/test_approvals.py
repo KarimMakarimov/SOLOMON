@@ -176,15 +176,15 @@ def test_timeout_must_be_positive(timeout):
         make_gate(timeout_s=timeout)
 
 
-def test_audit_records_lifecycle_without_argument_values(caplog):
+def test_audit_records_lifecycle_without_argument_values(audit_records):
     gate = make_gate()
-    with caplog.at_level(logging.INFO, logger="solomon.audit"):
-        request = open_request(gate, arguments={"text": "top secret"})
-        gate.decide(request.id, approve=True)
-    records = [json.loads(r.getMessage()) for r in caplog.records if r.name == "solomon.audit"]
+    request = open_request(gate, arguments={"text": "top secret"})
+    gate.decide(request.id, approve=True)
+    records = audit_records.records
     assert [r["event"] for r in records] == ["approval_requested", "approval_decided"]
     assert records[1]["status"] == "approved"
-    assert "top secret" not in caplog.text
+    assert records[1]["arguments_sha256"] == arguments_digest({"text": "top secret"})
+    assert "top secret" not in json.dumps(records)
 
 
 def test_preview_is_readable_and_bounded():
@@ -328,11 +328,10 @@ def test_approval_never_overrides_deny(runs):
     assert runs == []
 
 
-def test_audit_carries_approval(executor, caplog):
+def test_audit_carries_approval(executor, audit_records):
     approval = decided(ApprovalStatus.APPROVED)
-    with caplog.at_level(logging.INFO, logger="solomon.audit"):
-        executor.execute("echo", '{"text": "hi"}', call_id="c1", approval=approval)
-    record = json.loads(caplog.records[-1].getMessage())
+    executor.execute("echo", '{"text": "hi"}', call_id="c1", approval=approval)
+    record = audit_records.events("tool_call")[-1]
     assert record["approval_id"] == approval.id
     assert record["approval_status"] == "approved"
     assert record["policy"] == "ask"

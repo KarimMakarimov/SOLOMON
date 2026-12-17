@@ -32,3 +32,15 @@ def libreoffice_available() -> bool:
 
     has_office = bool(shutil.which("libreoffice") or shutil.which("soffice"))
     return has_office and _find_uno_python() is not None
+
+
+@pytest.fixture
+def audit_records():
+    """Capture audit records (already redacted) instead of logging them."""
+
+    from security import audit
+
+    sink = audit.MemorySink()
+    previous = audit.configure(sink)
+    yield sink
+    audit.configure(previous)

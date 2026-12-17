@@ -80,14 +80,13 @@ def test_slow_handler_times_out_promptly(release):
     assert _wait_until(lambda: executor.abandoned_runs == 0)
 
 
-def test_abandoned_completion_is_audited(release, caplog):
+def test_abandoned_completion_is_audited(release, audit_records):
     executor = ToolExecutor(ToolRegistry([_spec("slow", lambda a: release.wait(10) and {}, 0.1)]))
-    with caplog.at_level(logging.INFO, logger="solomon.audit"):
-        executor.execute("slow", {}, call_id="late-1")
-        release.set()
-        assert _wait_until(lambda: executor.abandoned_runs == 0)
+    executor.execute("slow", {}, call_id="late-1")
+    release.set()
+    assert _wait_until(lambda: executor.abandoned_runs == 0)
 
-    events = [json.loads(r.getMessage()) for r in caplog.records if r.name == "solomon.audit"]
+    events = [{k: v for k, v in r.items() if k not in ("v", "ts")} for r in audit_records.records]
     assert events[0]["event"] == "tool_call"
     assert events[0]["error_code"] == "TIMEOUT"
     assert events[1] == {

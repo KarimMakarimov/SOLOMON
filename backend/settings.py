@@ -29,6 +29,8 @@ read by ``database.py``; they are not part of this module.
 | ``excel_output_root`` | ``SOLOMON_EXCEL_OUTPUT_ROOT`` | ``<storage_root>/generated/excel`` |
 | ``workspace_root`` | ``SOLOMON_WORKSPACE_ROOT`` | ``<root>/workspace`` |
 | ``approval_timeout_s`` | ``SOLOMON_APPROVAL_TIMEOUT_S`` | ``120`` |
+| ``audit_max_bytes`` | ``SOLOMON_AUDIT_MAX_BYTES`` | ``10485760`` (10 MiB) |
+| ``audit_backups`` | ``SOLOMON_AUDIT_BACKUPS`` | ``10`` |
 | ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` (``JARVIS_MAX_DOCUMENT_BYTES``) | ``104857600`` (100 MiB) |
 | ``log_dir`` | ``SOLOMON_LOG_DIR`` | ``<root>/logs`` |
 
@@ -99,6 +101,8 @@ class Settings:
     excel_output_root: Path
     workspace_root: Path
     approval_timeout_s: int
+    audit_max_bytes: int
+    audit_backups: int
     max_document_bytes: int
     log_dir: Path
     medium_risk_policy: str = "ask"
@@ -244,6 +248,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         excel_output_root=read.path("EXCEL_OUTPUT_ROOT", storage_root / "generated" / "excel"),
         workspace_root=read.path("WORKSPACE_ROOT", PROJECT_ROOT / "workspace"),
         approval_timeout_s=read.integer("APPROVAL_TIMEOUT_S", 120, minimum=5, maximum=3600),
+        audit_max_bytes=read.integer("AUDIT_MAX_BYTES", 10 * 1024 * 1024, minimum=64 * 1024, maximum=1024**3),
+        audit_backups=read.integer("AUDIT_BACKUPS", 10, minimum=1, maximum=100),
         max_document_bytes=read.integer(
             "MAX_DOCUMENT_BYTES", 100 * 1024 * 1024, minimum=1, maximum=10 * 1024**3
         ),

@@ -1,7 +1,7 @@
 import json
 import logging
-from collections.abc import Generator
-from contextlib import closing
+from collections.abc import AsyncIterator, Generator
+from contextlib import asynccontextmanager, closing
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -32,6 +32,7 @@ from document_engine.context.document_context_builder import (
 )
 from document_engine.documents_router import router as documents_router
 from document_agent.excel.tools import resolve_excel_workbook
+from security import audit
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
 from security.permissions import Decision, PermissionManager
 from tools import ToolExecutor, build_default_registry
@@ -50,10 +51,35 @@ logging.basicConfig(
 
 logger = logging.getLogger("jarvis")
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Write the audit trail to <log dir>/audit.jsonl while the server runs.
+
+    Done at start-up rather than import so that tests and scripts importing
+    this module never write to the real log directory.
+    """
+
+    audit_file = audit.AuditFile.from_settings(SETTINGS)
+    previous = audit.configure(audit_file)
+    audit.record(
+        "audit_started",
+        path=str(audit_file.path),
+        policy=TOOL_EXECUTOR.permissions.policy.describe(),
+        approval_timeout_s=APPROVAL_GATE.timeout_s,
+        tools=TOOL_REGISTRY.names(),
+    )
+    try:
+        yield
+    finally:
+        audit.record("audit_stopped")
+        audit.configure(previous)
+
+
 app = FastAPI(
     title="JARVIS API",
     description="Local AI Assistant Backend with a controlled tool-calling agent",
     version="0.3.0",
+    lifespan=lifespan,
 )
 app.include_router(documents_router)
 
@@ -532,12 +558,28 @@ def decide_approval(approval_id: str, body: ApprovalDecisionRequest, request: Re
 
     # Browsers always send Origin; the desktop app does not. Until the API
     # token of task 3.6 exists this keeps web pages from approving actions.
-    if request.headers.get("origin") is not None:
+    origin = request.headers.get("origin")
+    if origin is not None:
+        audit.record(
+            "approval_decision_rejected",
+            approval_id=approval_id,
+            decision=body.decision,
+            status_code=403,
+            reason="origin header present",
+            origin=origin,
+        )
         raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed.")
 
     try:
         decided = APPROVAL_GATE.decide(approval_id, approve=body.decision == "approve")
     except DecisionError as exc:
+        audit.record(
+            "approval_decision_rejected",
+            approval_id=approval_id,
+            decision=body.decision,
+            status_code=exc.status_code,
+            reason=exc.message,
+        )
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
     return {"id": decided.id, "tool": decided.tool, "status": decided.status.value}

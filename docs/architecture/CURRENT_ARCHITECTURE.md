@@ -87,7 +87,7 @@ Startup sequence (`launcher.py`):
 5. Start the GUI and block until it exits.
 6. On exit / Ctrl-C / error: SIGTERM each process group (GUI → API → model), SIGKILL after 10 s.
 
-Logs: `logs/<name>.log`, appended, no rotation. Status: **Implemented** (no tests).
+Logs: `logs/<name>.log`, appended, no rotation. Status: **Implemented** (no tests). The audit trail `logs/audit.jsonl` is separate and rotated (§3.4).
 
 Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), restart policy, model-identity check, configuration validation.
 
@@ -102,7 +102,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
-| `security/` | ~930 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3, used by `ToolExecutor`) and `ApprovalGate` (3.4, used by the streaming chat) | Tested |
+| `security/` | ~1380 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -132,6 +132,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_MEDIUM_RISK_POLICY` / `SOLOMON_HIGH_RISK_POLICY` | — | `ask` / `ask` (high: `ask` or `deny` only) |
 | `SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`, `SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS` | — | empty (comma-separated names) |
 | `SOLOMON_APPROVAL_TIMEOUT_S` | — | `120` (5–3600) |
+| `SOLOMON_AUDIT_MAX_BYTES` / `SOLOMON_AUDIT_BACKUPS` | — | `10485760` (10 MiB) / `10` |
 | `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | — | `logs/` |
 
@@ -236,12 +237,12 @@ Behaviour:
 - Permission policy (task 3.3, `security/permissions.py`): `PermissionManager` returns `allow` / `ask` / `deny` per call — the strictest of the risk level (`low` → allow; `medium` → `SOLOMON_MEDIUM_RISK_POLICY`, default **ask**; `high` → `SOLOMON_HIGH_RISK_POLICY`, `ask` or `deny`, never `allow`), per-tool rules (`SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`) and per-permission rules (`SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS`). Rules can only tighten. `deny` is refused with `PERMISSION_DENIED`. The audit record carries `policy`, `policy_rule`, `approval_id`, `approval_status`.
 - Approval gates (task 3.4, `security/approvals.py`): in the **streaming** chat an `ask` call is stored as a pending row in `approvals` (id UUID, tool, risk, rule, arguments preview ≤ 4000 chars and SHA-256, conversation, timestamps), announced via SSE `approval_required`, and the agent waits up to `SOLOMON_APPROVAL_TIMEOUT_S` for `POST /approvals/{id}`. The state moves exactly once from `pending` to `approved` / `denied` / `expired` / `cancelled` (conditional `UPDATE`). Only `approved` for the same tool **and** the same arguments (digest) runs the handler; otherwise the model gets `APPROVAL_DENIED` or `APPROVAL_TIMEOUT`. Approvals never override `deny`. The non-streaming endpoints do not wait: `ask` is refused with `APPROVAL_REQUIRED`. If the request cannot be stored the call is refused too. Waiting is in-process: pending rows left by a previous run are expired on first use and cannot be approved. Lifecycle events go to `solomon.audit` (no argument values).
 - Known limits (TD-26): a client that disconnects during the wait is noticed only when the wait ends, so the request expires (tool does not run, model is not called again) instead of being cancelled at once, and the worker thread stays busy until then; after a denial GPT-OSS-20B sometimes repeats the same call, which asks the user again. All six current tools are low-risk and allowed by default; rules naming unknown tools/permissions are logged at start-up.
-- Audit: one JSON record per call on logger `solomon.audit` — call ID, tool, registered, risk, permissions, argument **keys only**, ok, error code, duration. Argument values are never logged; rejection warnings log the error code only.
+- Audit trail (task 3.5, `security/audit.py`, `security/redaction.py`): `audit.record(event, **fields)` redacts every field and writes one JSON record. While the API runs (FastAPI lifespan) records go to `<SOLOMON_LOG_DIR>/audit.jsonl` only — not to the general log: mode 0600, fsync per record, rotated at `SOLOMON_AUDIT_MAX_BYTES` keeping `SOLOMON_AUDIT_BACKUPS` files, hash-chained (`seq`, `prev`, `hash`) across rotations and restarts; `python -m security.audit verify` checks the chain (edits, deletions, insertions, reordering; not truncation of the newest records). Without the lifespan (tests, scripts) records go to logger `solomon.audit`. Events: `audit_started` (policy, tools, approval timeout), `tool_call` (call ID, tool, registered, risk, permissions, policy decision and rule, approval ID/status, argument keys, **redacted argument values** — strings ≤ 200 chars, ≤ 50 items, raw text if unparsable — ok, error code and redacted message, duration), `abandoned_tool_call_finished`, `approval_requested/decided/expired/cancelled`, `approval_decision_rejected` (403/404/409 with reason), `audit_stopped`. Records are capped at 8 KiB (bulky fields dropped). Redaction: sensitive key names (password, token, api_key, secret, authorization, cookie, …), private-key blocks, bearer/basic credentials, JWTs, common API-key formats (Anthropic/OpenAI `sk-`, GitHub, AWS, Slack, Google, Hugging Face, GitLab), URL passwords, `name=value` secrets, Luhn-valid card numbers; best effort. Writing never fails a request (errors go to `solomon.audit.errors`). General-log rejection warnings are redacted too.
 - Unexpected handler exceptions return `"Tool execution failed."`; details go to the server log only.
 
 - Time budgets (task 2.2): handlers run in a bounded worker pool (4 threads, `solomon-tool-*`). The caller waits at most `timeout_s`, queueing included, then gets `TIMEOUT` (`"Tool 'x' did not finish within N seconds."`). A call that has not started yet is cancelled and never runs. A running handler cannot be killed (Python threads): it is *abandoned*, keeps its worker until it returns, and its late completion is written to the audit log (`abandoned_tool_call_finished`). Tools that can hang must also enforce internal limits (Excel validation stops LibreOffice after 120 s; its executor budget is 180 s).
 
-Not yet present: forced termination of running handlers (would need process isolation), approval gates (3.4), persistent audit storage (3.5).
+Not yet present: forced termination of running handlers (would need process isolation).
 
 Verified end-to-end on 2026-12-17 with Qwen3-8B (`-ngl 28`, ctx 8192) and again after the switch with GPT-OSS-20B (`--fit on`, ctx 8192): `POST /temporary-chat` produced correct `calculate_average` (13.375) and `celsius_to_fahrenheit` (98.6 °F) calls in one round with audit records; `POST /temporary-chat/stream` emitted `tool_start` / `tool_result` for `calculate_area` (28.0).
 
@@ -295,7 +296,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (553 tests + 1 skipped, ~12 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}` |
+| pytest (655 tests + 1 skipped, ~13 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -347,7 +348,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 | Area | Present | Missing |
 |---|---|---|
-| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); approval gates in the streaming chat (exact-arguments match, single decision, timeout); enforced time budgets; audit log (keys only) | Approval endpoint authentication (3.6), killing hung handlers, persistent audit store |
+| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); approval gates in the streaming chat (exact-arguments match, single decision, timeout); enforced time budgets; audit log (keys only) | Approval endpoint authentication (3.6), killing hung handlers |
 | Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
 | Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
 | Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |

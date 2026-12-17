@@ -30,9 +30,10 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Protocol
 
+from . import audit
+
 
 logger = logging.getLogger("solomon.approvals")
-audit_logger = logging.getLogger("solomon.audit")
 
 MAX_PREVIEW_CHARS = 4000
 
@@ -320,13 +321,14 @@ class ApprovalGate:
 
     @staticmethod
     def _audit(request: ApprovalRequest, event: str) -> None:
-        audit_logger.info(json.dumps({
-            "event": event,
-            "approval_id": request.id,
-            "call_id": request.call_id,
-            "tool": request.tool,
-            "risk_level": request.risk_level,
-            "policy_rule": request.policy_rule,
-            "arguments_sha256": request.arguments_sha256,
-            "status": request.status.value,
-        }))
+        audit.record(
+            event,
+            approval_id=request.id,
+            call_id=request.call_id,
+            tool=request.tool,
+            risk_level=request.risk_level,
+            policy_rule=request.policy_rule,
+            arguments_sha256=request.arguments_sha256,
+            conversation_id=request.conversation_id,
+            status=request.status.value,
+        )

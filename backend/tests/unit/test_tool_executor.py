@@ -191,14 +191,14 @@ def test_unknown_rule_targets_are_logged(caplog):
     assert "Permission rules match no registered tool or permission: tool:no_such_tool, permission:no.such.permission" in caplog.messages
 
 
-def test_audit_record_contains_metadata_but_not_values(caplog):
-    with caplog.at_level(logging.INFO, logger="solomon.audit"):
-        _executor().execute("echo", {"text": "private user data"}, call_id="audit-1")
+def test_audit_record_contains_metadata_and_redacted_values(audit_records):
+    _executor().execute("echo", {"text": "user data, password=hunter2"}, call_id="audit-1")
 
-    records = [json.loads(r.getMessage()) for r in caplog.records if r.name == "solomon.audit"]
-    assert len(records) == 1
-    record = records[0]
+    assert len(audit_records.records) == 1
+    record = audit_records.records[0]
     assert record == {
+        "v": 1,
+        "ts": record["ts"],
         "event": "tool_call",
         "call_id": "audit-1",
         "tool": "echo",
@@ -210,25 +210,42 @@ def test_audit_record_contains_metadata_but_not_values(caplog):
         "approval_id": None,
         "approval_status": None,
         "argument_keys": ["text"],
+        "arguments": {"text": "user data, password=[REDACTED]"},
         "ok": True,
         "error_code": None,
+        "error_message": None,
         "duration_ms": record["duration_ms"],
     }
-    assert "private user data" not in caplog.text
+    assert "hunter2" not in json.dumps(audit_records.records)
 
 
-def test_rejected_argument_values_are_not_logged(caplog):
+def test_rejected_argument_values_stay_out_of_the_general_log(caplog, audit_records):
     with caplog.at_level(logging.DEBUG):
         result = _executor().execute("echo", {"text": ["sensitive-value-123"]})
     assert result.error.code == ToolErrorCode.INVALID_ARGUMENTS
     assert "sensitive-value-123" in result.error.message  # the model still sees why
     assert "sensitive-value-123" not in caplog.text
+    # The audit trail keeps the (redacted, truncated) values for forensics.
+    assert audit_records.records[0]["error_code"] == "INVALID_ARGUMENTS"
 
 
-def test_audit_record_for_rejected_call(caplog):
-    with caplog.at_level(logging.INFO, logger="solomon.audit"):
-        _executor().execute("unknown", "{}", call_id="audit-2")
-    record = json.loads(next(r for r in caplog.records if r.name == "solomon.audit").getMessage())
+def test_secrets_in_rejected_arguments_are_redacted_everywhere(caplog, audit_records):
+    secret = "sk-ant-api03-" + "A" * 40
+    with caplog.at_level(logging.DEBUG):
+        _executor().execute("echo", f'{{"text": "{secret}", "api_key": "plain-secret-1"', call_id="bad")
+        _executor().execute("echo", {"text": 5, "api_key": "plain-secret-2"}, call_id="bad2")
+    dumped = json.dumps(audit_records.records) + caplog.text
+    for value in (secret, "plain-secret-1", "plain-secret-2"):
+        assert value not in dumped
+    first, second = audit_records.records
+    assert first["error_code"] == "INVALID_ARGUMENTS"
+    assert "[REDACTED]" in first["raw_arguments"]
+    assert second["arguments"] == {"text": 5, "api_key": "[REDACTED]"}
+
+
+def test_audit_record_for_rejected_call(audit_records):
+    _executor().execute("unknown", "{}", call_id="audit-2")
+    record = audit_records.records[0]
     assert record["registered"] is False
     assert record["ok"] is False
     assert record["error_code"] == "UNKNOWN_TOOL"
@@ -257,13 +274,12 @@ class TestApiExecuteToolCall:
 
         assert json.loads(api.execute_tool_call(tool_call)) == {"ok": False, "error": message}
 
-    def test_uses_tool_call_id(self, caplog):
+    def test_uses_tool_call_id(self, audit_records):
         import api
 
-        with caplog.at_level(logging.INFO, logger="solomon.audit"):
-            api.execute_tool_call({
-                "id": "model-call-9",
-                "function": {"name": "celsius_to_fahrenheit", "arguments": '{"celsius": 0}'},
-            })
-        record = json.loads(next(r for r in caplog.records if r.name == "solomon.audit").getMessage())
+        api.execute_tool_call({
+            "id": "model-call-9",
+            "function": {"name": "celsius_to_fahrenheit", "arguments": '{"celsius": 0}'},
+        })
+        record = audit_records.events("tool_call")[0]
         assert record["call_id"] == "model-call-9"

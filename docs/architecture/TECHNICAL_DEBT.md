@@ -16,7 +16,7 @@
 | ID | Title | Severity | Area | Roadmap phase |
 |---|---|---|---|---|
 | TD-01 | No unified tool registry / executor — **resolved in 2.1** | S1 | Tools | 2 |
-| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **mostly resolved in 2.1–3.4** (persistent audit pending) | S1 | Tools / Security | 2–3 |
+| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **resolved in 2.1–3.5** (killing hung handlers remains, see 2.2 note) | S1 | Tools / Security | 2–3 |
 | TD-03 | Duplicated agent loops — **resolved in 2.3** | S1 | Agent | 2, 5 |
 | TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
@@ -35,7 +35,7 @@
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
 | TD-19 | Legacy JARVIS naming | S3 | Naming | migration plan |
 | TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
-| TD-21 | Logs: no rotation, no structure, mixed locations | S3 | Observability | 3–4 |
+| TD-21 | Logs: no rotation, no structure, mixed locations — **audit part resolved in 3.5** | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
 | TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
 | TD-24 | Excel tools let semantically wrong formulas pass validation — **resolved in 2.6** | S1 | Excel / Agent | 2–5 |
@@ -65,6 +65,8 @@
 > **Status after task 3.3:** `security.PermissionManager` decides allow/ask/deny from risk level and tighten-only tool/permission rules (settings `SOLOMON_*_RISK_POLICY`, `SOLOMON_{DENY,ASK}_{TOOLS,PERMISSIONS}`); medium risk now asks by default (owner decision); high risk can never be auto-allowed; decisions are audited.
 >
 > **Status after task 3.4:** `ask` calls in the streaming chat wait for the user's decision (`approvals` table, SSE `approval_required`, `POST /approvals/{id}`, Flutter dialog); approval is bound to the exact arguments. Remaining: persistent audit store (3.5), endpoint authentication (3.6), see TD-26.
+>
+> **Status after task 3.5:** append-only, hash-chained, rotated audit trail `logs/audit.jsonl` with redacted argument values (owner decision) for every tool call, policy decision and approval event; `python -m security.audit verify`.
 >
 > **Status after task 2.2:** time budgets enforced via a bounded worker pool; queued calls past their budget are cancelled; running handlers that overrun are abandoned (cannot be killed) and their late completion is audited.
 
@@ -164,6 +166,8 @@
 ### TD-21 — Logs: no rotation, no structure, mixed locations (S3)
 - **Verified:** `logs/` plus root-level `*.log`; plain-text logging; append-only files.
 - **Fix:** structured JSON logs, rotation, separate audit log with redaction.
+
+> **Status after task 3.5:** the audit log is separate, structured, redacted and rotated. Application logs (`logs/*.log`, root `*.log`) are still plain text without rotation.
 
 ### TD-22 — Source-marker spoofing in document Markdown (S3)
 - **Where:** `SOURCE_MARKER` regex in `document_context_builder.py`.
