@@ -15,12 +15,12 @@
 
 | ID | Title | Severity | Area | Roadmap phase |
 |---|---|---|---|---|
-| TD-01 | No unified tool registry / executor | S1 | Tools | 2 |
-| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log | S1 | Tools / Security | 2–3 |
+| TD-01 | No unified tool registry / executor — **resolved in 2.1** | S1 | Tools | 2 |
+| TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **partly resolved in 2.1** (timeouts declared, not enforced) | S1 | Tools / Security | 2–3 |
 | TD-03 | Duplicated agent loops | S1 | Agent | 2, 5 |
 | TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
 | TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
-| TD-06 | No dependency manifest and no test framework | S1 | Build / QA | 2 |
+| TD-06 | No dependency manifest and no test framework — **resolved in 2.1** (no CI yet) | S1 | Build / QA | 2 |
 | TD-07 | Model configuration diverges from documentation | S1 | Runtime | 4 |
 | TD-08 | Configuration scattered and hard-coded | S2 | Config | 2–4 |
 | TD-09 | HTTP API has no authentication / CSRF protection | S2 (suspected S1) | Security | 3 |
@@ -37,6 +37,7 @@
 | TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
 | TD-21 | Logs: no rotation, no structure, mixed locations | S3 | Observability | 3–4 |
 | TD-22 | Source-marker spoofing in document Markdown | S3 | Documents / Security | 7 |
+| TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | 4 |
 
 ---
 
@@ -48,11 +49,15 @@
 - **Impact:** every new tool repeats validation code; schema and validator can drift; no single place to enforce policy.
 - **Fix:** `backend/tools/` package with `ToolSpec` (name, description, JSON Schema, risk, permissions, timeout, handler), `ToolRegistry`, `ToolExecutor` returning `ToolResult`. Behaviour-preserving migration of the 6 tools.
 
+> **Resolution (task 2.1, 2026-12-17):** `backend/tools/` — `ToolSpec`, `ToolRegistry`, `ToolExecutor`; JSON Schema enforced; all 6 tools migrated; see `CURRENT_ARCHITECTURE.md` §3.4.
+
 ### TD-02 — No timeouts, risk levels, permissions or audit log for tools (S1)
 - **Where:** `execute_tool_call()` in `backend/api.py:241`.
 - **Verified:** `validate_excel_workbook` can block a worker thread for up to 120 s (LibreOffice) plus parsing; there is no executor-level timeout or cancellation. Tool executions are logged only as `Tool executed: <name>`.
 - **Impact:** impossible to introduce medium/high-risk tools safely; no forensic trail.
 - **Fix:** part of Phase 2 (`risk_level`, `permissions`, `timeout_s`, audit record per call) and Phase 3 (Permission Manager, approval gates).
+
+> **Status after task 2.1:** risk levels, permissions and declared timeouts exist; high risk is refused; audit records go to logger `solomon.audit` (keys only). Remaining: timeout enforcement (2.2), approval gates (3.4), persistent audit store (3.5).
 
 ### TD-03 — Duplicated agent loops (S1)
 - **Where:** `generate_reply()` `api.py:409-485` and `stream_model_response()` `api.py:593-787`.
@@ -76,6 +81,8 @@
 - **Verified:** no `requirements.txt`, `pyproject.toml`, lock file, pytest, or CI. Tests are executable scripts run with `python -m tests.<name>`.
 - **Impact:** environment cannot be reproduced; regressions are not detected.
 - **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
+
+> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests. Remaining: CI.
 
 ### TD-07 — Model configuration diverges from documentation (S1)
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.
@@ -145,6 +152,12 @@
 - **Where:** `SOURCE_MARKER` regex in `document_context_builder.py`.
 - **Suspected:** a document containing the literal text `<!-- source_page: 99 -->` could produce misleading citations.
 - **Fix:** store section boundaries as structured data (content units / chunks in DB) instead of parsing markers from Markdown — naturally solved in Phase 7.
+
+### TD-23 — ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes (S2)
+- **Verified:** `~/.bashrc` sources `/opt/ros/jazzy/setup.bash`, exporting `PYTHONPATH` with ROS site-packages. Inside the backend venv, pytest auto-loaded the ROS `launch_testing` plugin and failed (`No module named 'lark'`).
+- **Impact:** any SOLOMON process started from a terminal (launcher, uvicorn, tests) imports from a foreign package tree; behaviour can differ from a desktop launch.
+- **Mitigation in place:** `backend/run_tests.sh` unsets `PYTHONPATH` and disables plugin auto-loading.
+- **Fix:** Runtime Manager starts all Python services with a clean, explicit environment (Phase 4.2).
 
 ---
 

@@ -1,0 +1,40 @@
+# SOLOMON backend runtime dependencies.
+# Direct dependencies only, pinned to the versions verified on 2026-12-17
+# (Python 3.12.3). Install with:  pip install -r requirements.txt
+
+# API
+fastapi==0.168.1
+starlette==1.10.0
+uvicorn==0.57.0
+pydantic==2.14.4
+python-multipart==0.0.34
+python-dotenv==1.2.4
+
+# Local LLM client (OpenAI-compatible llama-server API)
+openai==3.69.1
+
+# Database
+psycopg==3.3.10
+psycopg-binary==3.3.10
+
+# Tool argument validation
+jsonschema==4.26.0
+
+# Document engine
+pymupdf==2.2
+pymupdf4llm==2.2
+pymupdf_layout==2.2
+python-docx==1.2.0
+python-pptx==1.0.2
+openpyxl==3.1.5
+lxml==6.2.1
+pillow==13.0.0
+
+# Excel engine
+xlsxwriter==3.3.6
+
+# System requirements (not installable with pip):
+#   - LibreOffice (soffice) and the Python UNO bridge (apt: python3-uno)
+#     for Excel formula recalculation
+#   - PostgreSQL 17
+#   - llama.cpp llama-server

@@ -30,7 +30,7 @@ Outstanding: **ADR-001 — canonical model** (user decision; see Phase 4.1).
 
 | Task | Description | Acceptance criteria | Debt |
 |---|---|---|---|
-| **2.1** | **Test & dependency foundation + tool registry extraction.** Pin `backend/requirements.txt` from the current venv; add pytest (dev requirements) with markers `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`. Create `backend/tools/` with `ToolSpec`, `ToolRegistry`, `ToolExecutor`, `ToolResult`; move the 3 calculator tools and wrap the 3 Excel tools; enforce JSON Schema validation (keeping current hand-written checks); per-tool `risk_level`, `permissions`, `timeout_s`; audit log entry per call. `api.py` uses the registry. | All 6 tools pass unit tests (valid, invalid, boundary inputs); existing smoke tests pass; `/health` lists the same 6 tools; OpenAI tool schemas sent to the model are unchanged or only stricter; manual end-to-end `calculate_average` via UI works. | TD-01, TD-02 (partial), TD-06 |
+| **2.1** ✅ | **Test & dependency foundation + tool registry extraction.** *(Done 2026-12-17, branch `phase2/tool-registry`: 95 pytest tests pass, legacy smoke tests pass, `/health` unchanged, e2e tool calls verified with Qwen3-8B.)* Pin `backend/requirements.txt` from the current venv; add pytest (dev requirements) with markers `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`. Create `backend/tools/` with `ToolSpec`, `ToolRegistry`, `ToolExecutor`, `ToolResult`; move the 3 calculator tools and wrap the 3 Excel tools; enforce JSON Schema validation (keeping current hand-written checks); per-tool `risk_level`, `permissions`, `timeout_s`; audit log entry per call. `api.py` uses the registry. | All 6 tools pass unit tests (valid, invalid, boundary inputs); existing smoke tests pass; `/health` lists the same 6 tools; OpenAI tool schemas sent to the model are unchanged or only stricter; manual end-to-end `calculate_average` via UI works. | TD-01, TD-02 (partial), TD-06 |
 | 2.2 | Executor timeouts and cancellation: run handlers in a bounded worker pool; timeout returns a typed `TIMEOUT` error. | Test with a deliberately slow fake tool; worker is released. | TD-02 |
 | 2.3 | Unify the agent loop: one event-producing core, streaming and non-streaming adapters. | Both endpoints produce identical final text on a recorded fake-LLM transcript; SSE event contract unchanged for the UI. | TD-03 |
 | 2.4 | Fake LLM test double (scripted tool calls) for deterministic integration tests. | Agent loop integration tests run without llama-server. | TD-06 |
@@ -120,10 +120,12 @@ Not renamed: historical commit messages; user data on disk.
 
 ---
 
-## Recommended first engineering task
+## First engineering task (completed)
 
 **Phase 2.1 — test & dependency foundation + unified tool registry/executor (behaviour-preserving).**
 
 - **Why first:** every later phase (security, orchestrator, internet engine) depends on a policy-enforcing tool layer, and nothing can be refactored safely without a test framework.
 - **Main risk:** strict JSON Schema validation may reject argument shapes the model currently sends (notably the free-form Excel `spec`). Mitigation: schemas first mirror current behaviour; tighten later with tests.
 - **Verification:** pytest suite green, both smoke tests green, `/health` tool list unchanged, manual UI tool call succeeds.
+- **Result:** done; the end-to-end check was made through the HTTP API (`/temporary-chat` and `/temporary-chat/stream`), not by clicking in the Flutter UI.
+- **Next:** task 2.2 (timeout enforcement) or 2.3 (single agent loop).

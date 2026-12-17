@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 import os
 from collections.abc import Generator
 from typing import Any, Literal
@@ -18,11 +17,8 @@ from document_engine.context.document_context_builder import (
     DocumentContextError,
 )
 from document_engine.documents_router import router as documents_router
-from document_agent.excel.tools import (
-    EXCEL_TOOLS,
-    EXCEL_TOOL_FUNCTIONS,
-    resolve_excel_workbook,
-)
+from document_agent.excel.tools import resolve_excel_workbook
+from tools import ToolExecutor, build_default_registry
 
 
 # ============================================================
@@ -106,193 +102,51 @@ SYSTEM_MESSAGE = {
 # ============================================================
 # CONTROLLED TOOL REGISTRY
 # ============================================================
-# Only functions explicitly listed here can be executed.
+# Only tools registered in backend/tools can be executed. Each tool declares
+# a JSON Schema, risk level, permissions and time budget; the executor
+# validates arguments, applies the risk policy and writes an audit record.
 # No shell, filesystem, Python-eval, or arbitrary code execution.
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "calculate_area",
-            "description": "Calculate the area of a rectangle.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "width": {"type": "number", "description": "Rectangle width."},
-                    "height": {"type": "number", "description": "Rectangle height."},
-                },
-                "required": ["width", "height"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "calculate_average",
-            "description": "Calculate the arithmetic mean of a list of numbers.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "values": {
-                        "type": "array",
-                        "items": {"type": "number"},
-                        "minItems": 1,
-                        "maxItems": 100,
-                    }
-                },
-                "required": ["values"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "celsius_to_fahrenheit",
-            "description": "Convert a temperature from Celsius to Fahrenheit.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "celsius": {"type": "number", "description": "Temperature in Celsius."}
-                },
-                "required": ["celsius"],
-            },
-        },
-    },
-]
+TOOL_REGISTRY = build_default_registry()
+TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY)
+
+# OpenAI-compatible tool declarations sent to the model.
+TOOLS = TOOL_REGISTRY.openai_schemas()
 
 
-def _require_exact_keys(arguments: dict[str, Any], expected: set[str]) -> None:
-    actual = set(arguments)
-    missing = expected - actual
-    unexpected = actual - expected
+def execute_tool_call(
+    tool_call: dict[str, Any],
+    call_id: str | None = None,
+) -> str:
+    """Execute one registered tool and return a JSON string for the model.
 
-    if missing:
-        raise ValueError(f"Missing required argument(s): {', '.join(sorted(missing))}.")
-    if unexpected:
-        raise ValueError(f"Unexpected argument(s): {', '.join(sorted(unexpected))}.")
+    The returned payload keeps the established shape:
+    {"ok": true, "result": ...} or {"ok": false, "error": "..."}.
+    """
 
-
-def _finite_number(value: Any, name: str) -> int | float:
-    # bool is a subclass of int in Python, but is not a valid numeric argument here.
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"'{name}' must be a number.")
-    if not math.isfinite(value):
-        raise ValueError(f"'{name}' must be a finite number.")
-    if abs(value) > 1_000_000_000_000:
-        raise ValueError(f"'{name}' is outside the supported range.")
-    return value
-
-
-def _tool_calculate_area(arguments: dict[str, Any]) -> dict[str, Any]:
-    _require_exact_keys(arguments, {"width", "height"})
-    width = _finite_number(arguments["width"], "width")
-    height = _finite_number(arguments["height"], "height")
-
-    if width < 0 or height < 0:
-        raise ValueError("Width and height cannot be negative.")
-
-    return {
-        "area": width * height,
-        "unit": "square units",
-    }
-
-
-def _tool_calculate_average(arguments: dict[str, Any]) -> dict[str, Any]:
-    _require_exact_keys(arguments, {"values"})
-    values = arguments["values"]
-
-    if not isinstance(values, list) or not 1 <= len(values) <= 100:
-        raise ValueError("'values' must be a list containing 1 to 100 numbers.")
-
-    numbers = [
-        _finite_number(value, f"values[{index}]")
-        for index, value in enumerate(values)
-    ]
-    average = math.fsum(numbers) / len(numbers)
-
-    return {
-        "average": average,
-        "count": len(numbers),
-    }
-
-
-def _tool_celsius_to_fahrenheit(arguments: dict[str, Any]) -> dict[str, Any]:
-    _require_exact_keys(arguments, {"celsius"})
-    celsius = _finite_number(arguments["celsius"], "celsius")
-    fahrenheit = (celsius * 9 / 5) + 32
-
-    return {
-        "celsius": celsius,
-        "fahrenheit": round(fahrenheit, 6),
-    }
-
-
-TOOL_FUNCTIONS = {
-    "calculate_area": _tool_calculate_area,
-    "calculate_average": _tool_calculate_average,
-    "celsius_to_fahrenheit": _tool_celsius_to_fahrenheit,
-}
-
-# Register the additional, explicitly allowlisted Excel tools.
-TOOLS.extend(EXCEL_TOOLS)
-TOOL_FUNCTIONS.update(EXCEL_TOOL_FUNCTIONS)
-
-
-def execute_tool_call(tool_call: dict[str, Any]) -> str:
-    """Execute one allowlisted tool and return a JSON string for the model."""
-
-    name = None
-
-    try:
-        # Validate the overall tool call.
-        if not isinstance(tool_call, dict):
-            raise ValueError("Tool call must be a JSON object.")
-
-        # Validate the function structure.
+    if not isinstance(tool_call, dict):
+        name, raw_arguments = None, None
+        request_error = "Tool call must be a JSON object."
+    else:
         function_data = tool_call.get("function")
-
         if not isinstance(function_data, dict):
-            raise ValueError(
-                "Tool call 'function' must be a JSON object."
-            )
-
-        # Validate the tool name.
-        name = function_data.get("name")
-
-        if not isinstance(name, str) or not name:
-            raise ValueError("Tool name must be a non-empty string.")
-
-        if name not in TOOL_FUNCTIONS:
-            raise ValueError(f"Tool '{name}' is not available.")
-
-        # Extract and validate arguments.
-        raw_arguments = function_data.get("arguments", "{}")
-
-        if isinstance(raw_arguments, str):
-            arguments = json.loads(raw_arguments)
-        elif isinstance(raw_arguments, dict):
-            arguments = raw_arguments
+            name, raw_arguments = None, None
+            request_error = "Tool call 'function' must be a JSON object."
         else:
-            raise ValueError("Tool arguments must be a JSON object.")
+            name = function_data.get("name")
+            raw_arguments = function_data.get("arguments", "{}")
+            request_error = None
 
-        if not isinstance(arguments, dict):
-            raise ValueError("Tool arguments must be a JSON object.")
+    if request_error is not None:
+        logger.warning("Tool call rejected (%s): %s", name, request_error)
+        return json.dumps({"ok": False, "error": request_error}, ensure_ascii=False)
 
-        # Execute the allowlisted function.
-        result = TOOL_FUNCTIONS[name](arguments)
-
-        payload = {"ok": True, "result": result}
-        logger.info("Tool executed: %s", name)
-
-    except (ValueError, TypeError, json.JSONDecodeError) as error:
-        payload = {"ok": False, "error": str(error)}
-        logger.warning("Tool call rejected (%s): %s", name, error)
-
-    except Exception:
-        payload = {"ok": False, "error": "Tool execution failed."}
-        logger.exception("Unexpected error while executing tool: %s", name)
-
-    return json.dumps(payload, ensure_ascii=False)
+    result = TOOL_EXECUTOR.execute(
+        name,
+        raw_arguments,
+        call_id=call_id or tool_call.get("id") or None,
+    )
+    return result.to_model_json()
 
 
 # ============================================================
@@ -454,12 +308,15 @@ def generate_reply(
                         ),
                     })
                 else:
-                    tool_result = execute_tool_call({
-                        "function": {
-                            "name": tool_call.function.name,
-                            "arguments": tool_call.function.arguments,
-                        }
-                    })
+                    tool_result = execute_tool_call(
+                        {
+                            "function": {
+                                "name": tool_call.function.name,
+                                "arguments": tool_call.function.arguments,
+                            }
+                        },
+                        call_id=tool_call.id,
+                    )
                     executed_tool_calls += 1
 
                 messages.append({
@@ -729,7 +586,7 @@ def stream_model_response(
                         "error": "The maximum number of tool calls for this request was reached.",
                     })
                 else:
-                    tool_result = execute_tool_call(tool_call)
+                    tool_result = execute_tool_call(tool_call, call_id=call_id)
                     executed_tool_calls += 1
 
                 try:
@@ -804,7 +661,7 @@ def health():
             "database": "connected",
             "application": "JARVIS",
             "model_base_url": MODEL_BASE_URL,
-            "agent_tools": list(TOOL_FUNCTIONS),
+            "agent_tools": TOOL_REGISTRY.names(),
         }
 
     except Exception as error:

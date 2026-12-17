@@ -1,6 +1,7 @@
 # SOLOMON — Current Architecture
 
 > Status: audit snapshot, 2026-12-17 (commit `c971d21`, branch `main`).
+> Updated 2026-12-17 for roadmap task 2.1 (unified tool registry, pytest, requirements) — see §3.4 and §3.7.
 > Source: read-only inspection of the repository, the running machine, PostgreSQL and service logs.
 > This document describes what **exists**, not what is planned. See `TARGET_ARCHITECTURE.md` for the plan.
 
@@ -26,7 +27,7 @@
 | OS | Ubuntu 24.04.5 LTS | |
 | PostgreSQL | 17.12, system service, `127.0.0.1:5432` | Extension `vector` (pgvector) **not available** |
 | llama.cpp | `~/Projects/llama.cpp`, commit `1a7536af0`, Release, `GGML_CUDA=ON`, `GGML_NATIVE=ON` | |
-| Python | 3.12.3 in `backend/.venv` | No `requirements.txt` / `pyproject.toml` |
+| Python | 3.12.3 in `backend/.venv` | Pinned in `backend/requirements.txt` (+ `requirements-dev.txt`) since task 2.1 |
 | Flutter | 3.50.3 stable (snap) | |
 | LibreOffice | `/usr/bin/soffice`, Python UNO bridge available | Required for Excel recalculation |
 
@@ -96,7 +97,10 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 
 | Path | Lines | Responsibility | Status |
 |---|---|---|---|
-| `api.py` | 1137 | FastAPI app, system prompt, calculator tools, tool registry, tool executor, two agent loops, chat endpoints, Excel download endpoint | Implemented |
+| `api.py` | ~990 | FastAPI app, system prompt, two agent loops, chat endpoints, Excel download endpoint; uses `tools/` | Implemented |
+| `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
+| `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
+| `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
 | `database.py` | 31 | `get_connection()` — new psycopg connection per call, config from `.env` | Implemented |
 | `init_db.py` | 53 | Creates `conversations`, `messages`, `memories` | Implemented |
 | `init_documents_db.py` | 81 | Creates `documents` | Implemented |
@@ -155,25 +159,40 @@ request → load last 20 DB messages (or client-supplied history, max 20)
 
 ### 3.4 Tool system
 
-Registry: module-level `TOOLS` (OpenAI function schemas) and `TOOL_FUNCTIONS` (name → callable) in `api.py`, extended at import time with `EXCEL_TOOLS` / `EXCEL_TOOL_FUNCTIONS`.
+Package `backend/tools/` (roadmap task 2.1). Status: **Tested**.
 
-| Tool | Module | Side effects | Status |
-|---|---|---|---|
-| `calculate_area` | `api.py` | none | Implemented (end-to-end demo reported earlier for `calculate_average`) |
-| `calculate_average` | `api.py` | none | Implemented |
-| `celsius_to_fahrenheit` | `api.py` | none | Implemented |
-| `create_excel_workbook` | `document_agent/excel/tools.py` | writes `storage/generated/excel/<uuid>/` | Tested |
-| `read_excel_workbook` | same | reads generated workbook by opaque ID | Tested |
-| `validate_excel_workbook` | same | spawns LibreOffice, replaces workbook with recalculated copy | Tested |
+| Component | File | Responsibility |
+|---|---|---|
+| `ToolSpec` | `tools/spec.py` | Immutable declaration: name, description, JSON Schema (`input_schema`), handler, `risk_level` (`low`/`medium`/`high`), `permissions`, `timeout_s` |
+| `ToolResult`, `ToolError`, `ToolErrorCode` | `tools/spec.py` | Structured outcome: `ok`, `tool`, `call_id`, `result`, `error{code, message}`, `duration_ms` |
+| `ToolRegistry` | `tools/registry.py` | Ordered allowlist; rejects duplicates and invalid schemas at start-up; generates OpenAI tool declarations |
+| `ToolExecutor` | `tools/executor.py` | Pipeline: lookup → argument parsing → JSON Schema validation → risk policy → handler → output JSON check → audit record |
+| `build_default_registry()` | `tools/__init__.py` | The application's tool set, in model-presentation order |
+| Built-in declarations | `tools/builtin/calculators.py`, `tools/builtin/excel.py` | Calculator handlers + schemas; risk/permissions/timeouts for the Excel handlers that remain in `document_agent/excel/tools.py` |
 
-Executor `execute_tool_call()`:
+| Tool | Risk | Permissions | Declared timeout | Side effects |
+|---|---|---|---|---|
+| `calculate_area` | low | — | 5 s | none |
+| `calculate_average` | low | — | 5 s | none |
+| `celsius_to_fahrenheit` | low | — | 5 s | none |
+| `create_excel_workbook` | low | `storage.generated.write` | 60 s | writes a new `storage/generated/excel/<uuid>/` |
+| `read_excel_workbook` | low | `storage.generated.read` | 30 s | reads a generated workbook by opaque ID |
+| `validate_excel_workbook` | low | `storage.generated.read`, `storage.generated.write`, `process.spawn.libreoffice` | 180 s | spawns sandboxed LibreOffice, replaces the generated workbook with its verified recalculated copy |
 
-- allowlist lookup by name; arguments parsed from JSON string or dict;
-- argument validation is **hand-written per tool** (exact-key checks, finite numbers, ranges); the JSON Schema sent to the model is not enforced;
-- `ValueError` / `TypeError` / `JSONDecodeError` → `{"ok": false, "error": "<message>"}`; other exceptions → generic error and stack trace in log;
-- returns a JSON string `{"ok": true, "result": ...}`.
+Behaviour:
 
-Not present: risk levels, permissions, approval gates, per-tool timeouts, structured audit log, cancellation.
+- `api.TOOLS` (sent to the model) is generated from the registry. Compared with the pre-2.1 declarations, the only change is `additionalProperties: false` on the three calculator schemas (stricter; handlers already rejected extra keys). Excel declarations are byte-identical.
+- `api.execute_tool_call(tool_call, call_id=None)` remains the single entry point for both agent loops and returns the unchanged model payload `{"ok": true, "result": ...}` / `{"ok": false, "error": "..."}`. SSE `tool_result` events are unchanged.
+- Arguments are validated by JSON Schema **and** by the handler's own checks (defence in depth). Schema errors return `INVALID_ARGUMENTS` with a bounded message naming the field.
+- Risk policy: `low` and `medium` run; `high` is refused with `APPROVAL_REQUIRED` until approval gates exist (task 3.4). The executor cannot be configured to auto-allow `high`.
+- Audit: one JSON record per call on logger `solomon.audit` — call ID, tool, registered, risk, permissions, argument **keys only**, ok, error code, duration. Argument values are never logged; rejection warnings log the error code only.
+- Unexpected handler exceptions return `"Tool execution failed."`; details go to the server log only.
+
+Not yet present: timeout **enforcement** (declared only; task 2.2), cancellation, approval gates (3.4), persistent audit storage (3.5).
+
+Verified end-to-end on 2026-12-17 with Qwen3-8B (`-ngl 28`, ctx 8192): `POST /temporary-chat` produced correct `calculate_average` (13.375) and `celsius_to_fahrenheit` (98.6 °F) calls in one round with audit records; `POST /temporary-chat/stream` emitted `tool_start` / `tool_result` for `calculate_area` (28.0).
+
+**Adding a tool:** write a handler `def handler(arguments: dict) -> JSON-serialisable`, raise `ValueError` for invalid input; declare a `ToolSpec` with an object schema (`additionalProperties: false`), risk level, permissions and timeout; add it to `build_default_registry()`; add unit tests.
 
 ### 3.5 Document engine (`backend/document_engine/`)
 
@@ -211,6 +230,17 @@ Status: **Implemented**, no automated tests. No delete endpoint. `processing_sta
 - `tools.py` — model-facing wrappers; output path chosen by the tool (UUID directory), never by the model; spec size ≤ 750 KB; download URL hard-coded as `http://127.0.0.1:8001/...`.
 
 Status: **Tested** (both smoke tests pass; LibreOffice recalculation produces the expected value 4100).
+
+### 3.7 Tests
+
+| Suite | Command | Content |
+|---|---|---|
+| pytest (95 tests, ~4 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script |
+| Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
+
+`run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
+
+Markers: `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`. LibreOffice tests are skipped automatically when LibreOffice/UNO is missing. The document engine and chat endpoints still have no automated tests (TD-20).
 
 ---
 
@@ -254,7 +284,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 | Area | Present | Missing |
 |---|---|---|
-| Tool execution | Allowlist; no shell/eval/filesystem tools; argument validation; error isolation | Risk levels, permissions, approvals, timeouts, audit log |
+| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; high risk refused; audit log (keys only) | Approval gates, timeout enforcement, persistent audit store |
 | Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
 | Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
 | Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |
@@ -277,7 +307,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | Document-grounded answers (keyword retrieval) | Implemented |
 | Excel create / read / validate with real recalculation | Tested |
 | Process launcher | Implemented |
-| Unified tool registry with risk/permissions | Not implemented |
+| Unified tool registry with risk/permissions | Tested (task 2.1; timeout enforcement pending) |
 | Security manager / approval gates | Not implemented |
 | Runtime manager (health, restart, resources) | Partial (launcher only) |
 | Planner / multi-step orchestrator | Partial (single ReAct-style loop with budgets) |

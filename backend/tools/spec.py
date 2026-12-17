@@ -1,0 +1,123 @@
+"""Tool declarations and structured execution results."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel
+
+
+TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class RiskLevel(str, Enum):
+    """Risk classification from the SOLOMON security policy.
+
+    LOW    - calculations, reading authorised data, creating new files in
+             managed output storage.
+    MEDIUM - network requests, bulk processing, configuration changes,
+             package installation.
+    HIGH   - deleting or overwriting user data, shell execution, secrets,
+             source-code modification, publishing user data. Always needs
+             explicit user approval.
+    """
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+class ToolErrorCode(str, Enum):
+    UNKNOWN_TOOL = "UNKNOWN_TOOL"
+    INVALID_REQUEST = "INVALID_REQUEST"
+    INVALID_ARGUMENTS = "INVALID_ARGUMENTS"
+    APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
+    TOOL_ERROR = "TOOL_ERROR"
+    INVALID_OUTPUT = "INVALID_OUTPUT"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+ToolHandler = Callable[[dict[str, Any]], Any]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """Declaration of one tool the model may call.
+
+    ``input_schema`` is a JSON Schema (draft 2020-12) object schema. It is sent
+    to the model and enforced by the executor before the handler runs.
+    ``timeout_s`` is the declared execution budget; enforcement by the
+    executor is planned (roadmap task 2.2).
+    """
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    handler: ToolHandler
+    risk_level: RiskLevel
+    permissions: frozenset[str] = field(default_factory=frozenset)
+    timeout_s: float = 30.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not TOOL_NAME_PATTERN.fullmatch(self.name):
+            raise ValueError(f"Invalid tool name: {self.name!r}")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError(f"Tool {self.name!r} needs a description.")
+        if not isinstance(self.input_schema, dict) or self.input_schema.get("type") != "object":
+            raise ValueError(f"Tool {self.name!r} input_schema must be an object schema.")
+        if not callable(self.handler):
+            raise ValueError(f"Tool {self.name!r} handler must be callable.")
+        if not isinstance(self.risk_level, RiskLevel):
+            raise ValueError(f"Tool {self.name!r} must declare a RiskLevel.")
+        if not isinstance(self.timeout_s, (int, float)) or self.timeout_s <= 0:
+            raise ValueError(f"Tool {self.name!r} timeout_s must be positive.")
+        # Normalise permissions so callers may pass any iterable of strings.
+        object.__setattr__(self, "permissions", frozenset(self.permissions))
+
+    def to_openai_schema(self) -> dict[str, Any]:
+        """Return the OpenAI-compatible function declaration for the model."""
+
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.input_schema,
+            },
+        }
+
+
+class ToolError(BaseModel):
+    code: ToolErrorCode
+    message: str
+
+
+class ToolResult(BaseModel):
+    """Structured outcome of one tool call."""
+
+    ok: bool
+    tool: str
+    call_id: str
+    result: Any = None
+    error: ToolError | None = None
+    duration_ms: int = 0
+
+    def to_model_payload(self) -> dict[str, Any]:
+        """Payload returned to the model and the UI.
+
+        The shape is kept identical to the pre-registry executor:
+        ``{"ok": true, "result": ...}`` or ``{"ok": false, "error": "..."}``.
+        """
+
+        if self.ok:
+            return {"ok": True, "result": self.result}
+        message = self.error.message if self.error else "Tool execution failed."
+        return {"ok": False, "error": message}
+
+    def to_model_json(self) -> str:
+        return json.dumps(self.to_model_payload(), ensure_ascii=False)
