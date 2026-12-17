@@ -32,7 +32,7 @@
 | TD-15 | Generic error surfacing | S2 | API / UX | 5 |
 | TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
-| TD-18 | Obsolete scripts and backup files | S3 | Hygiene | 2 |
+| TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
 | TD-19 | Legacy JARVIS naming | S3 | Naming | migration plan |
 | TD-20 | Document engine has no automated tests | S2 | QA | 2–3 |
 | TD-21 | Logs: no rotation, no structure, mixed locations | S3 | Observability | 3–4 |
@@ -144,6 +144,8 @@
 ### TD-18 — Obsolete scripts and backup files (S3)
 - **Verified:** tracked: `backend/main.py` (legacy CLI), `backend/install_excel_tools.py` (one-shot patcher, would now exit), `backend/test_chart.py`. Untracked/ignored: 9 `api.py.*` backups, 4 `main.dart.*` backups, `main.py.save`, root-level `llama-*.log`, `test-result.txt`, `logs/*.pid`.
 - **Fix:** remove tracked obsolete files in a dedicated commit after approval; user decides on deleting ignored backups (they are recoverable only from disk).
+
+> **Resolution (task 2.5, 2026-12-17):** `backend/main.py`, `backend/install_excel_tools.py` and `backend/test_chart.py` removed with owner approval (still in git history); nothing imported them. Ignored backups and logs on disk are untouched and await a separate owner decision.
 
 ### TD-19 — Legacy JARVIS naming (S3)
 - **Verified:** ~100 occurrences in 20 tracked files (see `CURRENT_ARCHITECTURE.md` §8).

@@ -109,9 +109,6 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `init_documents_db.py` | 81 | Creates `documents` | Implemented |
 | `document_engine/` | ~1900 | Upload, parsing, Markdown normalisation, storage, context building | Implemented |
 | `document_agent/excel/` | ~1460 | Workbook generation, design system, validation, model-facing tools | Tested |
-| `main.py` | 172 | **Legacy** terminal chat client (no tools) | Obsolete |
-| `install_excel_tools.py` | 109 | **One-shot** script that patched `api.py` text; already applied | Obsolete |
-| `test_chart.py` | 47 | Manual chart experiment, writes to `/tmp` | Obsolete / scratch |
 | `tests/smoke_test.py` | 76 | Excel engine end-to-end (create → LibreOffice recalc → validate) | Passing |
 | `tests/excel_tools_smoke_test.py` | 74 | Excel model-facing tools end-to-end | Passing |
 
