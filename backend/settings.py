@@ -29,6 +29,7 @@ read by ``database.py``; they are not part of this module.
 | ``excel_output_root`` | ``SOLOMON_EXCEL_OUTPUT_ROOT`` | ``<storage_root>/generated/excel`` |
 | ``workspace_root`` | ``SOLOMON_WORKSPACE_ROOT`` | ``<root>/workspace`` |
 | ``approval_timeout_s`` | ``SOLOMON_APPROVAL_TIMEOUT_S`` | ``120`` |
+| ``api_token_file`` | ``SOLOMON_API_TOKEN_FILE`` | ``$XDG_RUNTIME_DIR/solomon/api-token``, else ``~/.local/state/solomon/api-token`` |
 | ``audit_max_bytes`` | ``SOLOMON_AUDIT_MAX_BYTES`` | ``10485760`` (10 MiB) |
 | ``audit_backups`` | ``SOLOMON_AUDIT_BACKUPS`` | ``10`` |
 | ``max_document_bytes`` | ``SOLOMON_MAX_DOCUMENT_BYTES`` (``JARVIS_MAX_DOCUMENT_BYTES``) | ``104857600`` (100 MiB) |
@@ -101,6 +102,7 @@ class Settings:
     excel_output_root: Path
     workspace_root: Path
     approval_timeout_s: int
+    api_token_file: Path
     audit_max_bytes: int
     audit_backups: int
     max_document_bytes: int
@@ -218,10 +220,24 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+def default_api_token_file(environ: Mapping[str, str]) -> Path:
+    """Per-user runtime directory (tmpfs, cleared at logout) when available.
+
+    The Flutter client (``frontend/lib/api_auth.dart``) uses the same rule.
+    """
+
+    runtime = environ.get("XDG_RUNTIME_DIR", "").strip()
+    if runtime and Path(runtime).is_absolute():
+        return Path(runtime) / "solomon" / "api-token"
+    home = environ.get("HOME", "").strip() or str(Path.home())
+    return Path(home) / ".local" / "state" / "solomon" / "api-token"
+
+
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     """Build settings from ``environ`` (default: ``os.environ``)."""
 
-    read = _Reader(os.environ if environ is None else environ)
+    environ = os.environ if environ is None else environ
+    read = _Reader(environ)
 
     llama_host = read.host("LLAMA_HOST", "127.0.0.1")
     llama_port = read.integer("LLAMA_PORT", 8080, minimum=1, maximum=65535)
@@ -248,6 +264,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         excel_output_root=read.path("EXCEL_OUTPUT_ROOT", storage_root / "generated" / "excel"),
         workspace_root=read.path("WORKSPACE_ROOT", PROJECT_ROOT / "workspace"),
         approval_timeout_s=read.integer("APPROVAL_TIMEOUT_S", 120, minimum=5, maximum=3600),
+        api_token_file=read.path("API_TOKEN_FILE", default_api_token_file(environ)),
         audit_max_bytes=read.integer("AUDIT_MAX_BYTES", 10 * 1024 * 1024, minimum=64 * 1024, maximum=1024**3),
         audit_backups=read.integer("AUDIT_BACKUPS", 10, minimum=1, maximum=100),
         max_document_bytes=read.integer(

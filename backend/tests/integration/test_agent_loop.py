@@ -13,7 +13,6 @@ import httpx2 as httpx
 import openai
 import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
 
 import api
 from tests.fakes.fake_llm import (
@@ -701,7 +700,9 @@ def test_stream_client_disconnect_during_tool_round(install, saved, tool_calls):
 
 @pytest.fixture
 def http():
-    return TestClient(api.app)
+    from tests.api_client import api_client
+
+    return api_client()
 
 
 def test_http_temporary_chat(install, http, tool_calls):

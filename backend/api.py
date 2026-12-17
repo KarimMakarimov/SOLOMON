@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager, closing
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from openai import OpenAI
 from pydantic import BaseModel, Field
@@ -33,6 +33,7 @@ from document_engine.context.document_context_builder import (
 from document_engine.documents_router import router as documents_router
 from document_agent.excel.tools import resolve_excel_workbook
 from security import audit
+from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
 from security.permissions import Decision, PermissionManager
 from tools import ToolExecutor, build_default_registry
@@ -51,6 +52,10 @@ logging.basicConfig(
 
 logger = logging.getLogger("jarvis")
 
+# Host check, browser-request refusal and the per-start bearer token
+# (security/api_access.py, roadmap 3.6). The token is issued at start-up.
+API_ACCESS = ApiAccess.from_settings(SETTINGS)
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Write the audit trail to <log dir>/audit.jsonl while the server runs.
@@ -61,16 +66,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
     audit_file = audit.AuditFile.from_settings(SETTINGS)
     previous = audit.configure(audit_file)
+    API_ACCESS.issue()
     audit.record(
         "audit_started",
         path=str(audit_file.path),
         policy=TOOL_EXECUTOR.permissions.policy.describe(),
         approval_timeout_s=APPROVAL_GATE.timeout_s,
         tools=TOOL_REGISTRY.names(),
+        api_token_file=str(API_ACCESS.token_file),
+        allowed_hosts=sorted(API_ACCESS.allowed_hosts),
     )
     try:
         yield
     finally:
+        API_ACCESS.revoke()
         audit.record("audit_stopped")
         audit.configure(previous)
 
@@ -82,6 +91,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(documents_router)
+app.add_middleware(ApiAccessMiddleware, access=API_ACCESS)
 
 @app.get("/generated-files/excel/{workbook_id}")
 def download_generated_excel(workbook_id: str):
@@ -553,22 +563,11 @@ def stream_model_response(
 # ============================================================
 
 @app.post("/approvals/{approval_id}")
-def decide_approval(approval_id: str, body: ApprovalDecisionRequest, request: Request):
-    """Approve or deny a pending tool call (shown to the user via SSE)."""
+def decide_approval(approval_id: str, body: ApprovalDecisionRequest):
+    """Approve or deny a pending tool call (shown to the user via SSE).
 
-    # Browsers always send Origin; the desktop app does not. Until the API
-    # token of task 3.6 exists this keeps web pages from approving actions.
-    origin = request.headers.get("origin")
-    if origin is not None:
-        audit.record(
-            "approval_decision_rejected",
-            approval_id=approval_id,
-            decision=body.decision,
-            status_code=403,
-            reason="origin header present",
-            origin=origin,
-        )
-        raise HTTPException(status_code=403, detail="Cross-origin requests are not allowed.")
+    Host, browser-origin and token checks happen in ``ApiAccessMiddleware``.
+    """
 
     try:
         decided = APPROVAL_GATE.decide(approval_id, approve=body.decision == "approve")

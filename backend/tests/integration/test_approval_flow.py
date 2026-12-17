@@ -11,11 +11,11 @@ import threading
 import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 import api
 from security.approvals import ApprovalGate, ApprovalStatus, InMemoryApprovalStore
 from security.permissions import PermissionManager, PermissionPolicy
+from tests.api_client import api_client
 from tests.fakes.fake_llm import FakeChatClient, call, parse_sse, reply, tool_turn
 from tools import ToolExecutor
 
@@ -25,7 +25,7 @@ pytestmark = pytest.mark.integration
 HISTORY = [{"role": "user", "content": "Area of 2 by 3, and the average of 2 and 6?"}]
 AREA = call("calculate_area", {"width": 2, "height": 3}, id="call_area")
 AVERAGE = call("calculate_average", {"values": [2, 6]}, id="call_avg")
-http = TestClient(api.app)
+http = api_client()
 
 
 @pytest.fixture
@@ -190,7 +190,7 @@ def test_http_stream_with_approval_from_other_client(gate, model):
         while time.monotonic() < deadline:
             if gate._waiters:
                 approval_id = next(iter(gate._waiters))
-                decisions.append(TestClient(api.app).post(
+                decisions.append(api_client().post(
                     f"/approvals/{approval_id}", json={"decision": "approve"}
                 ).status_code)
                 return

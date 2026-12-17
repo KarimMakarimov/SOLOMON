@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 
+import 'api_auth.dart';
+
 
 class DocumentItem {
   final String documentId;
@@ -74,6 +76,9 @@ class DocumentsApi {
   static const String baseUrl = 'http://127.0.0.1:8001';
 
   static String _errorMessage(http.Response response) {
+    if (response.statusCode == 401) {
+      return ApiAuth.instance.missingTokenHint();
+    }
     try {
       final body = jsonDecode(response.body);
 
@@ -110,8 +115,8 @@ class DocumentsApi {
       },
     );
 
-    final response = await http
-        .get(uri)
+    final response = await ApiAuth.instance
+        .send((auth) => http.get(uri, headers: auth))
         .timeout(const Duration(seconds: 30));
 
     if (response.statusCode != 200) {
@@ -157,25 +162,28 @@ class DocumentsApi {
       throw Exception('Cannot read file: ${file.name}');
     }
 
-    final request = http.MultipartRequest(
-      'POST',
-      Uri.parse('$baseUrl/documents/upload'),
-    );
-
-    request.files.add(
-      http.MultipartFile(
-        'file',
-        file.readAsByteStream(),
-        length,
-        filename: file.name,
-      ),
-    );
+    // A new request (and file stream) per attempt: ApiAuth may retry once.
+    http.MultipartRequest build(Map<String, String> auth) {
+      return http.MultipartRequest(
+          'POST',
+          Uri.parse('$baseUrl/documents/upload'),
+        )
+        ..headers.addAll(auth)
+        ..files.add(
+          http.MultipartFile(
+            'file',
+            file.readAsByteStream(),
+            length,
+            filename: file.name,
+          ),
+        );
+    }
 
     final client = http.Client();
 
     try {
-      final streamedResponse = await client
-          .send(request)
+      final streamedResponse = await ApiAuth.instance
+          .send((auth) => client.send(build(auth)))
           .timeout(const Duration(minutes: 5));
 
       final response = await http.Response.fromStream(
@@ -207,9 +215,12 @@ class DocumentsApi {
   }
 
   static Future<String> getMarkdown(String documentId) async {
-    final response = await http
-        .get(
-          Uri.parse('$baseUrl/documents/$documentId/markdown'),
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.get(
+            Uri.parse('$baseUrl/documents/$documentId/markdown'),
+            headers: auth,
+          ),
         )
         .timeout(const Duration(minutes: 2));
 
@@ -221,9 +232,12 @@ class DocumentsApi {
   }
 
   static Future<Uint8List> getOriginal(String documentId) async {
-    final response = await http
-        .get(
-          Uri.parse('$baseUrl/documents/$documentId/original'),
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.get(
+            Uri.parse('$baseUrl/documents/$documentId/original'),
+            headers: auth,
+          ),
         )
         .timeout(const Duration(minutes: 2));
 

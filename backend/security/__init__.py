@@ -1,4 +1,4 @@
-"""Security services: filesystem sandbox, permission policy, approval gates, audit trail and secret redaction."""
+"""Security services: filesystem sandbox, permission policy, approval gates, audit trail, secret redaction and API access control."""
 
 from .workspace import (
     Area,

@@ -102,7 +102,7 @@ Not present: PostgreSQL start/check before the API, resource checks (RAM/VRAM), 
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables with `JARVIS_*` aliases; stdlib only, also used by `launcher.py` | Tested |
-| `security/` | ~1380 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5) | Tested |
+| `security/` | ~1580 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -133,6 +133,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_DENY_TOOLS`, `SOLOMON_ASK_TOOLS`, `SOLOMON_DENY_PERMISSIONS`, `SOLOMON_ASK_PERMISSIONS` | — | empty (comma-separated names) |
 | `SOLOMON_APPROVAL_TIMEOUT_S` | — | `120` (5–3600) |
 | `SOLOMON_AUDIT_MAX_BYTES` / `SOLOMON_AUDIT_BACKUPS` | — | `10485760` (10 MiB) / `10` |
+| `SOLOMON_API_TOKEN_FILE` | — | `$XDG_RUNTIME_DIR/solomon/api-token`, else `~/.local/state/solomon/api-token` |
 | `SOLOMON_MAX_DOCUMENT_BYTES` | `JARVIS_MAX_DOCUMENT_BYTES` | 100 MiB |
 | `SOLOMON_LOG_DIR` | — | `logs/` |
 
@@ -152,7 +153,7 @@ If both names are set, the `SOLOMON_` value wins (a warning is logged when they 
 | `POST /chats/{id}/messages/stream` | Streaming agent reply (SSE) | DB | Implemented — used by UI |
 | `POST /temporary-chat` | Non-streaming, history supplied by client | — | Implemented |
 | `POST /temporary-chat/stream` | Streaming, history supplied by client | — | Implemented — used by UI |
-| `POST /approvals/{id}` | Approve or deny a pending tool call: body `{"decision": "approve"|"deny"}`; 404 unknown, 409 no longer waiting, 403 if an `Origin` header is present (browsers; until the API token of 3.6) | DB | Implemented — used by UI |
+| `POST /approvals/{id}` | Approve or deny a pending tool call: body `{"decision": "approve"|"deny"}`; 404 unknown, 409 no longer waiting | DB | Implemented — used by UI |
 | `POST /documents/upload` | Upload + process document | DB + disk | Implemented |
 | `GET /documents` | List documents (paginated) | — | Implemented |
 | `GET /documents/{id}` | Document metadata | — | Implemented |
@@ -160,7 +161,7 @@ If both names are set, the `SOLOMON_` value wins (a warning is logged when they 
 | `GET /documents/{id}/original` | Original file | — | Implemented |
 | `GET /generated-files/excel/{workbook_id}` | Download generated workbook | — | Implemented |
 
-No authentication, no CORS policy, no rate limiting. The server binds to `127.0.0.1` only. All handlers are synchronous (run in the Starlette thread pool).
+Access control (task 3.6, `security/api_access.py`, pure ASGI middleware, streaming unaffected), in this order: (1) `Host` must be `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or the configured host, else 400 (DNS rebinding); (2) browser requests are refused with 403 — any `Origin` header, or `Sec-Fetch-Site` other than `none` (the desktop app sends neither; no CORS, so preflights fail too); (3) `Authorization: Bearer <token>` is required, else 401 — only `GET`/`HEAD /health` is open. The token is random per server start (`secrets.token_urlsafe(32)`), written at start-up (lifespan) atomically with mode 0600 into a 0700 directory (`SOLOMON_API_TOKEN_FILE`; symlinked or shared directories are refused) and deleted on shutdown if unchanged; compared in constant time. Rejections are audited (`api_request_rejected`, at most 20 per minute, the rest counted). Threat model: web pages and other OS users; processes of the same OS user can read the token file and are trusted (they can read `backend/.env` too). Before 3.6 a cross-site page could upload documents (multipart is a CORS "simple" request) and DNS rebinding could read every endpoint. No rate limiting. All handlers are synchronous (run in the Starlette thread pool).
 
 ### 3.3 Agent loop (`agent/`, adapters in `api.py`)
 
@@ -296,7 +297,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (655 tests + 1 skipped, ~13 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision |
+| pytest (763 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -329,16 +330,19 @@ Every DB call opens a new connection (no pool). Installed extensions: `plpgsql` 
 |---|---|---|
 | `lib/main.dart` | 2385 | API client (`JarvisApi`, incl. `decideApproval`), models, entire chat UI: sidebar, persistent/temporary chats, SSE parsing, tool-activity feed (incl. `NEEDS APPROVAL` state), Markdown rendering, Excel download, health check |
 | `lib/approval_dialog.dart` | 172 | `ApprovalRequest` (parses `approval_required`) and the approval dialog: tool, risk, reason, arguments, countdown; *Allow once* / *Deny*; closes itself on expiry or when the backend reports the request resolved |
-| `lib/documents_api.dart` | 236 | Documents REST client |
+| `lib/documents_api.dart` | 250 | Documents REST client |
+| `lib/api_auth.dart` | 89 | `ApiAuth`: reads the API token file (same path rule as the backend), adds `Authorization: Bearer`, re-reads the file and retries once after a 401 (backend restarted) |
 | `lib/documents_screen.dart` | 742 | Document library: upload, list, preview Markdown, download original |
 | `test/widget_test.dart` | 17 | Smoke widget test (app starts, key labels present) |
 | `test/approval_dialog_test.dart` | 146 | Event parsing and dialog behaviour (allow, deny, barrier, countdown, external resolve) |
+| `test/api_auth_test.dart` | 124 | Token path rule, reading, headers, retry after 401 |
 
 - Package `jarvis_app`, binary `jarvis_app`, application ID `com.example.jarvis_app`.
 - Backend URL `http://127.0.0.1:8001` hard-coded in two files.
 - Greeting text "Hello, Karim." is hard-coded.
 - Only the Linux platform is configured.
-- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 11/11 passing.
+- `flutter analyze`: 1 info-level issue (pre-existing). `flutter test`: 21/21 passing.
+- Every API call except `/health` goes through `ApiAuth.instance.send` (task 3.6).
 
 Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget test and the approval dialog; the wiring of approval events in `main.dart` is checked by `flutter analyze` only, not by a GUI run.
 
@@ -348,13 +352,13 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 
 | Area | Present | Missing |
 |---|---|---|
-| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); approval gates in the streaming chat (exact-arguments match, single decision, timeout); enforced time budgets; audit log (keys only) | Approval endpoint authentication (3.6), killing hung handlers |
+| Tool execution | Registry allowlist; no shell/eval/filesystem tools; JSON Schema + handler validation; declared risk/permissions; permission policy (medium/high ask, deny rules); approval gates in the streaming chat (exact-arguments match, single decision, timeout); enforced time budgets; hash-chained audit trail with redacted values | Killing hung handlers |
 | Filesystem | Storage paths resolved and checked against root; generated files addressed by UUID; upload filename sanitised | Central workspace sandbox (`workspace/input|output|temporary`) |
 | Uploads | Extension allowlist, signature check, size cap, zip-bomb limits, SHA-256 | MIME sniffing beyond signature, quarantine, delete |
 | Prompt injection | System prompt + banner marking documents as untrusted | Structural separation, output checks |
 | SQL | All queries parameterised (psycopg `%s`) | — |
 | Secrets | `.env` git-ignored; not logged; not sent to the model | Secret manager, rotation |
-| API access | Loopback bind | Authentication, CSRF protection, rate limits |
+| API access | Loopback bind; per-start bearer token; `Host` allowlist; browser requests (`Origin`, `Sec-Fetch-Site`) refused; rejections audited | Rate limits; protection from processes of the same OS user |
 | Network | No internet tools exist | SSRF guard (needed before Phase 6) |
 
 ---

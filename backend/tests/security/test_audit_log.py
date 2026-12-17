@@ -226,6 +226,12 @@ def test_api_writes_every_call_and_decision(tmp_path, monkeypatch):
     from tools import ToolExecutor
 
     monkeypatch.setattr(api, "SETTINGS", dataclasses.replace(api.SETTINGS, log_dir=tmp_path))
+    token_file = tmp_path / "run" / "api-token"
+    monkeypatch.setattr(api.API_ACCESS, "token_file", token_file)
+    monkeypatch.setattr(api.API_ACCESS, "token", None)
+    # Fresh rate-limit window: earlier tests already produced many rejections.
+    monkeypatch.setattr(api.API_ACCESS, "_window_start", 0.0)
+    monkeypatch.setattr(api.API_ACCESS, "_suppressed", 0)
     policy = PermissionPolicy(ask_tools=("calculate_area",), deny_tools=("calculate_average",))
     monkeypatch.setattr(api, "TOOL_EXECUTOR", ToolExecutor(api.TOOL_REGISTRY, permissions=PermissionManager(policy)))
     gate = ApprovalGate(InMemoryApprovalStore(), timeout_s=5)
@@ -240,8 +246,10 @@ def test_api_writes_every_call_and_decision(tmp_path, monkeypatch):
         reply("Done."),
     ]))
 
-    with TestClient(api.app) as http:
+    with TestClient(api.app, base_url="http://127.0.0.1:8001") as http:
         assert (tmp_path / "audit.jsonl").exists()
+        assert http.get("/chats").status_code == 401
+        http.headers["Authorization"] = "Bearer " + token_file.read_text().strip()
         rejected = http.post("/approvals/not-a-uuid", json={"decision": "approve"})
         assert rejected.status_code == 404
         events = []
@@ -258,9 +266,10 @@ def test_api_writes_every_call_and_decision(tmp_path, monkeypatch):
     names = [r["event"] for r in records]
     assert names == [
         "audit_started",
+        "api_request_rejected",
         "approval_decision_rejected",
         "approval_requested",
-        "approval_decision_rejected",
+        "api_request_rejected",
         "approval_decided",
         "tool_call",
         "tool_call",
@@ -271,8 +280,11 @@ def test_api_writes_every_call_and_decision(tmp_path, monkeypatch):
     assert started["policy"]["ask_tools"] == ["calculate_area"]
     assert started["policy"]["deny_tools"] == ["calculate_average"]
     assert started["tools"] == api.TOOL_REGISTRY.names()
-    assert records[1]["status_code"] == 404
-    assert records[3]["status_code"] == 403 and records[3]["origin"] == "http://x"
+    assert records[1]["status_code"] == 401 and records[1]["path"] == "/chats"
+    assert records[2]["status_code"] == 404
+    assert records[4]["status_code"] == 403 and records[4]["origin"] == "http://x"
+    assert not token_file.exists()  # revoked on shutdown
+    assert api.API_ACCESS.token is None
 
     calls = {r["tool"]: r for r in records if r["event"] == "tool_call"}
     assert calls["calculate_area"]["policy"] == "ask"

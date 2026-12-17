@@ -10,6 +10,7 @@ import 'package:markdown_code_blocks/markdown_code_blocks.dart';
 import 'package:http/http.dart' as http;
 import 'package:file_picker/file_picker.dart';
 
+import 'api_auth.dart';
 import 'approval_dialog.dart';
 import 'documents_api.dart';
 import 'documents_screen.dart';
@@ -26,6 +27,9 @@ class JarvisApi {
   };
 
   static String errorMessage(http.Response response) {
+    if (response.statusCode == 401) {
+      return ApiAuth.instance.missingTokenHint();
+    }
     try {
       final body = jsonDecode(response.body);
       return body['detail']?.toString() ?? response.body;
@@ -35,8 +39,8 @@ class JarvisApi {
   }
 
   static Future<List<dynamic>> getChats() async {
-    final response = await http
-        .get(Uri.parse('$baseUrl/chats'))
+    final response = await ApiAuth.instance
+        .send((auth) => http.get(Uri.parse('$baseUrl/chats'), headers: auth))
         .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
@@ -47,8 +51,13 @@ class JarvisApi {
   }
 
   static Future<int> createChat() async {
-    final response = await http
-        .post(Uri.parse('$baseUrl/chats'), headers: headers)
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.post(
+            Uri.parse('$baseUrl/chats'),
+            headers: {...headers, ...auth},
+          ),
+        )
         .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
@@ -60,8 +69,13 @@ class JarvisApi {
   }
 
   static Future<List<dynamic>> getMessages(int chatId) async {
-    final response = await http
-        .get(Uri.parse('$baseUrl/chats/$chatId/messages'))
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.get(
+            Uri.parse('$baseUrl/chats/$chatId/messages'),
+            headers: auth,
+          ),
+        )
         .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
@@ -72,11 +86,13 @@ class JarvisApi {
   }
 
   static Future<void> renameChat(int chatId, String title) async {
-    final response = await http
-        .patch(
-          Uri.parse('$baseUrl/chats/$chatId'),
-          headers: headers,
-          body: jsonEncode({'title': title}),
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.patch(
+            Uri.parse('$baseUrl/chats/$chatId'),
+            headers: {...headers, ...auth},
+            body: jsonEncode({'title': title}),
+          ),
         )
         .timeout(const Duration(seconds: 15));
 
@@ -86,8 +102,11 @@ class JarvisApi {
   }
 
   static Future<void> deleteChat(int chatId) async {
-    final response = await http
-        .delete(Uri.parse('$baseUrl/chats/$chatId'))
+    final response = await ApiAuth.instance
+        .send(
+          (auth) =>
+              http.delete(Uri.parse('$baseUrl/chats/$chatId'), headers: auth),
+        )
         .timeout(const Duration(seconds: 15));
 
     if (response.statusCode != 200) {
@@ -104,11 +123,13 @@ class JarvisApi {
     String approvalId, {
     required bool approve,
   }) async {
-    final response = await http
-        .post(
-          Uri.parse('$baseUrl/approvals/${Uri.encodeComponent(approvalId)}'),
-          headers: headers,
-          body: jsonEncode({'decision': approve ? 'approve' : 'deny'}),
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.post(
+            Uri.parse('$baseUrl/approvals/${Uri.encodeComponent(approvalId)}'),
+            headers: {...headers, ...auth},
+            body: jsonEncode({'decision': approve ? 'approve' : 'deny'}),
+          ),
         )
         .timeout(const Duration(seconds: 10));
 
@@ -122,17 +143,20 @@ class JarvisApi {
   // ----------------------------------------------------------
 
   static Future<String> _readStream(
-    http.Request request, {
+    http.Request Function(Map<String, String> auth) buildRequest, {
     required void Function(String token) onToken,
     void Function(Map<String, dynamic> event)? onEvent,
   }) async {
     final httpClient = http.Client();
 
     try {
-      final response = await httpClient
-          .send(request)
+      final response = await ApiAuth.instance
+          .send((auth) => httpClient.send(buildRequest(auth)))
           .timeout(const Duration(seconds: 30));
 
+      if (response.statusCode == 401) {
+        throw Exception(ApiAuth.instance.missingTokenHint());
+      }
       if (response.statusCode != 200) {
         final body = await response.stream.bytesToString();
         throw Exception('HTTP ${response.statusCode}: $body');
@@ -203,18 +227,16 @@ class JarvisApi {
     required void Function(String token) onToken,
     void Function(Map<String, dynamic> event)? onEvent,
   }) async {
-    final request = http.Request(
-      'POST',
-      Uri.parse('$baseUrl/chats/$chatId/messages/stream'),
-    );
+    http.Request build(Map<String, String> auth) {
+      return http.Request(
+          'POST',
+          Uri.parse('$baseUrl/chats/$chatId/messages/stream'),
+        )
+        ..headers.addAll({...headers, ...auth})
+        ..body = jsonEncode({'content': content, 'document_ids': documentIds});
+    }
 
-    request.headers.addAll(headers);
-    request.body = jsonEncode({
-      'content': content,
-      'document_ids': documentIds,
-    });
-
-    return _readStream(request, onToken: onToken, onEvent: onEvent);
+    return _readStream(build, onToken: onToken, onEvent: onEvent);
   }
 
   // ----------------------------------------------------------
@@ -228,19 +250,17 @@ class JarvisApi {
     required void Function(String token) onToken,
     void Function(Map<String, dynamic> event)? onEvent,
   }) async {
-    final request = http.Request(
-      'POST',
-      Uri.parse('$baseUrl/temporary-chat/stream'),
-    );
+    http.Request build(Map<String, String> auth) {
+      return http.Request('POST', Uri.parse('$baseUrl/temporary-chat/stream'))
+        ..headers.addAll({...headers, ...auth})
+        ..body = jsonEncode({
+          'content': content,
+          'history': history,
+          'document_ids': documentIds,
+        });
+    }
 
-    request.headers.addAll(headers);
-    request.body = jsonEncode({
-      'content': content,
-      'history': history,
-      'document_ids': documentIds,
-    });
-
-    return _readStream(request, onToken: onToken, onEvent: onEvent);
+    return _readStream(build, onToken: onToken, onEvent: onEvent);
   }
 }
 
@@ -1222,8 +1242,8 @@ class _JarvisHomeState extends State<JarvisHome> {
         '${JarvisApi.baseUrl}/generated-files/excel/${Uri.encodeComponent(workbookId)}',
       );
 
-      final response = await http
-          .get(downloadUri)
+      final response = await ApiAuth.instance
+          .send((auth) => http.get(downloadUri, headers: auth))
           .timeout(const Duration(seconds: 90));
 
       if (response.statusCode != 200) {
