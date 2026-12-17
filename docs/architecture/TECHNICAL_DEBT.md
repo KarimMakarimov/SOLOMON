@@ -86,7 +86,7 @@
 - **Impact:** environment cannot be reproduced; regressions are not detected.
 - **Fix:** pinned `backend/requirements.txt` from the current venv; pytest with markers (`unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`).
 
-> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2). Remaining: CI.
+> **Resolution (task 2.1):** `backend/requirements.txt`, `requirements-dev.txt`, `pytest.ini`, `run_tests.sh`, 95 tests (108 after 2.2, 147 after 2.6, 185 after 2.4 with the fake LLM). Remaining: CI.
 
 ### TD-07 — Model configuration diverges from documentation (S1)
 - **Verified:** code runs Qwen3-8B Q4_K_M on 8080, ctx 8192, `-ngl 28`; the blueprint specifies GPT-OSS-20B, 8081, ctx 4096, CPU-only. `gpt-oss-20b-MXFP4.gguf` (12.1 GB) is on disk with no run logs.

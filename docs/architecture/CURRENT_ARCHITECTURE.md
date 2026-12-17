@@ -153,7 +153,7 @@ request → load last 20 DB messages (or client-supplied history, max 20)
         → save (user, assistant final text) to DB
 ```
 
-- Two separate implementations: `generate_reply()` (non-streaming) and `stream_model_response()` (SSE). Status: **Implemented**, no tests.
+- Two separate implementations: `generate_reply()` (non-streaming) and `stream_model_response()` (SSE). Status: **Tested** — golden integration tests on a scripted fake LLM (`tests/integration/test_agent_loop.py`, task 2.4) pin both loops, including their known differences (to be unified in task 2.3).
 - SSE event types: `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`), `tool_start`, `tool_result`, `error`, `{"done": true}`.
 - Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
 - No token counting or context budgeting.
@@ -246,12 +246,12 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (147 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script |
+| pytest (185 tests, ~8 s) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, both agent loops on a scripted fake LLM |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
 
-Markers: `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`. LibreOffice tests are skipped automatically when LibreOffice/UNO is missing. The document engine and chat endpoints still have no automated tests (TD-20).
+Markers: `unit`, `integration`, `requires_libreoffice`, `requires_db`, `requires_llm`. LibreOffice tests are skipped automatically when LibreOffice/UNO is missing. Fake LLM (task 2.4): `tests/fakes/fake_llm.py` replaces `api.client` and replays scripted turns (text tokens, `reasoning_content`, tool calls split into fragments like llama-server, client errors, broken streams) with no network; it records every request. The document engine and the database-backed chat endpoints still have no automated tests (TD-20).
 
 ---
 
