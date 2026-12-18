@@ -43,6 +43,7 @@ VERIFICATION_PROCEDURES = {
     "workbook_validated": "Every created workbook was validated successfully after its last change.",
     "workbook_matches_results": "The workbook's values match the tool results they were taken from.",
     "link_to_created_workbook": "The answer links a workbook that this task created.",
+    "answer_cites_sources": "Web facts are cited, and every cited web page was retrieved by this task.",
 }
 
 TASK_INPUT_SCHEMA: dict[str, Any] = {
@@ -163,6 +164,24 @@ BUILTIN_AGENTS: tuple[AgentDefinition, ...] = (
         context=ContextRequirements(min_context_tokens=2560),
     ),
 )
+
+# Roadmap 6.6: only offered when the internet is turned on (SOLOMON_INTERNET=on).
+RESEARCH_AGENT = AgentDefinition(
+    id="researcher",
+    name="Web researcher",
+    description="Finds current information on the internet and answers with cited, dated sources.",
+    task_types=("research", "current_information", "fact_check"),
+    capabilities=("research", ANSWER),
+    allowed_tools=("research_web", "web_search", "read_web_page"),
+    risk_level=RiskLevel.MEDIUM,
+    verification=("answer_present", "planned_steps_done", "answer_cites_sources"),
+    context=ContextRequirements(min_context_tokens=4096),
+    permissions=PermissionRequirements(max_risk=RiskLevel.MEDIUM),
+)
+
+
+def builtin_agents(*, internet: bool) -> tuple[AgentDefinition, ...]:
+    return BUILTIN_AGENTS + ((RESEARCH_AGENT,) if internet else ())
 
 
 class AgentRegistry:

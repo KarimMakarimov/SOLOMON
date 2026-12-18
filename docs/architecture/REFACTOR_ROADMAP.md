@@ -87,10 +87,10 @@ Numbered as in master prompt v2.1 (owner decision D4, 2026-12-18). The former it
 |---|---|---|
 | 6.1 | Information Router (local / documents / internet / tools) with eval set. | Routing accuracy measured on labelled prompts. |
 | 6.2 ✅ | *(Done 2026-12-18, `INTERNET_ENGINE.md` §6.2: `internet/safe_fetch.py`, stdlib only; public unicast only incl. IPv6-embedded IPv4, IP pinning against rebinding, redirects re-checked and no https→http, 5/20 s, 2 MB decoded, text types only, audited; 51 security tests; live checks.)* Safe fetcher. | Security test suite passes. |
-| 6.3 | `SearchProvider` interface + first provider (ADR-004). | Provider swappable via config. |
-| 6.4 | Content extractor, source validator (date, domain), contradiction flagging. | Unit tests on saved HTML fixtures. |
-| 6.5 | Citation manager + cache. | Answers include verifiable citations; cache hit tests. |
-| 6.6 | Research tools for the agents (`web_search`, `read_web_page`) and a research agent; internet off by default (`SOLOMON_INTERNET`). | Live current-information tasks with traceable sources. |
+| 6.3 ✅ | *(2026-12-18, `INTERNET_ENGINE.md` §6.3: `wikipedia` (official API, default) and `searxng` (user-hosted) providers, `SOLOMON_SEARCH_PROVIDER`; ADR-004 recorded.)* `SearchProvider` interface + first provider (ADR-004). | Provider swappable via config. |
+| 6.4 ✅ | *(2026-12-18, §6.4: publication / update / event dates kept apart, boilerplate and hidden text removed, domain kind, age, injection signals, numeric contradiction flags; HTML fixture tests.)* Content extractor, source validator (date, domain), contradiction flagging. | Unit tests on saved HTML fixtures. |
+| 6.5 ✅ | *(2026-12-18, §6.5: cite lines, SOLOMON's source list when the model cites none, `answer_source` / `answer_numbers` verification, PostgreSQL cache (migration 0007) with the original retrieval time.)* Citation manager + cache. | Answers include verifiable citations; cache hit tests. |
+| 6.6 ✅ | *(2026-12-18, §6.6: `research_web`, `web_search`, `read_web_page` (medium risk, approval per call), `researcher` agent, `SOLOMON_INTERNET` off by default; 6 live question types.)* Research tools for the agents (`web_search`, `read_web_page`) and a research agent; internet off by default (`SOLOMON_INTERNET`). | Live current-information tasks with traceable sources. |
 | 6.7 | Browser agent: DOM/accessibility-first, approvals for consequential actions, credentials isolated. | Secure browser workflow tests. |
 | 6.8 | Application connector framework + Blender connector (Python API). | A real Blender workflow executed and verified. |
 | 6.9 | Computer interaction and perception layers (restricted by default; vision model evaluated for 6 GB VRAM). | Measured memory and accuracy. |

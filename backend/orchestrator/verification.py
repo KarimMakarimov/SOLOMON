@@ -283,7 +283,235 @@ def check_answer(executions: list[Any], answer: str, spreadsheet_checks: list[Ch
     return checks
 
 
+WEB_TOOLS = ("research_web", "read_web_page", "web_search")
+_LINK = re.compile(r"https?://[^\s<>\"'`\]]+", re.I)
+
+
+def links_in(text: str) -> list[str]:
+    """Web links in text, bare or Markdown, keeping balanced parentheses (``/wiki/Python_(language)``)."""
+
+    found = []
+    for match in _LINK.findall(text or ""):
+        url = match.rstrip(".,;:!?*")
+        while url.endswith(")") and url.count("(") < url.count(")"):
+            url = url[:-1].rstrip(".,;:!?*")
+        found.append(url)
+    return found
+
+
+def _norm_url(url: str) -> str:
+    url = url.strip().rstrip(".,;:!?")
+    head, _, _fragment = url.partition("#")
+    return head.rstrip("/").lower()
+
+
+def retrieved_sources(executions: Iterable[Any]) -> tuple[dict[str, str], set[str]]:
+    """``(read url → execution id, searched urls)`` from this task's successful web tool calls."""
+
+    read: dict[str, str] = {}
+    searched: set[str] = set()
+    for record in executions:
+        if record.tool not in WEB_TOOLS or record.status != "completed" or not record.ok:
+            continue
+        payload = _payload(record)
+        if record.tool == "research_web":
+            for source in payload.get("sources") or []:
+                if isinstance(source, dict) and source.get("url"):
+                    read.setdefault(_norm_url(source["url"]), record.id)
+        elif record.tool == "read_web_page":
+            source = payload.get("source") or {}
+            if isinstance(source, dict) and source.get("url"):
+                read.setdefault(_norm_url(source["url"]), record.id)
+        else:
+            searched |= {_norm_url(hit["url"]) for hit in payload.get("results") or []
+                         if isinstance(hit, dict) and hit.get("url")}
+    return read, searched
+
+
+SOURCES_MARKER = "📚 SOLOMON"
+
+
+def _cite_lines(executions: Iterable[Any]) -> list[tuple[str, str]]:
+    """``(normalised url, cite line)`` of every page this task read, in reading order."""
+
+    found: dict[str, str] = {}
+    for record in executions:
+        if record.status != "completed" or not record.ok or record.tool not in ("research_web", "read_web_page"):
+            continue
+        payload = _payload(record)
+        sources = payload.get("sources") if record.tool == "research_web" else [payload.get("source")]
+        for source in sources or []:
+            if isinstance(source, dict) and source.get("url") and source.get("cite"):
+                found.setdefault(_norm_url(source["url"]), str(source["cite"]))
+    return list(found.items())
+
+
+def _search_lines(executions: Iterable[Any], limit: int = 3) -> list[tuple[str, str]]:
+    found: dict[str, str] = {}
+    for record in executions:
+        if record.tool == "web_search" and record.status == "completed" and record.ok:
+            payload = _payload(record)
+            for hit in (payload.get("results") or [])[:limit]:
+                if isinstance(hit, dict) and hit.get("url"):
+                    found.setdefault(_norm_url(hit["url"]),
+                                     f"[{hit.get('title') or hit['url']}]({hit['url']}) — search result, "
+                                     f"retrieved {str(payload.get('retrieved_at', ''))[:10]}")
+    return list(found.items())[:limit]
+
+
+def citation_footer(executions: Iterable[Any], answer: str, request: str = "") -> str:
+    """Citation manager (6.5): when the model cites none of the pages read, SOLOMON lists them itself.
+
+    The list is marked as SOLOMON's, and the verifier does not count it as the
+    model's citation: it only tells the user where the information came from.
+    """
+
+    lines = _cite_lines(executions)
+    russian = bool(re.search(r"[а-яё]", request + answer, re.IGNORECASE))
+    if lines:
+        title = ("Источники, прочитанные для этого ответа (добавлено SOLOMON):" if russian
+                 else "Sources read for this answer (added by SOLOMON):")
+    else:
+        lines = _search_lines(executions)
+        title = ("Результаты поиска, на которые опирается ответ; сами страницы не прочитаны (добавлено SOLOMON):"
+                 if russian else "Search results this answer relies on; the pages were not read (added by SOLOMON):")
+    if not lines:
+        return ""
+    cited = {_norm_url(m) for m in links_in(answer or "")}
+    if any(url in cited for url, _ in lines) or (_research_ids(executions).keys()
+                                                 & set(_SOURCE_ID.findall(answer or ""))):
+        return ""
+    return f"\n\n{SOURCES_MARKER} — {title}\n" + "\n".join(f"- {line}" for _, line in lines[:5])
+
+
+_NUMBER = re.compile(r"\d+(?:[.,\u00a0\u202f ]\d+)*")
+
+
+def _number_forms(token: str) -> set[str]:
+    """``14,195,730`` / ``14 195 730`` → ``14195730``; ``3,1`` (decimal comma) → also ``3.1``."""
+
+    plain = re.sub(r"[,\u00a0\u202f ]", "", token)
+    return {plain, re.sub(r"[\u00a0\u202f ]", "", token).replace(",", ".")}
+
+
+def _source_texts(executions: Iterable[Any]) -> list[str]:
+    texts = []
+    for record in executions:
+        if record.status != "completed" or not record.ok or record.tool not in WEB_TOOLS:
+            continue
+        payload = _payload(record)
+        texts.append(str(payload.get("retrieved_at", "")))
+        if record.tool == "research_web":
+            texts += [" ".join(str(s.get(k, "")) for k in ("excerpt", "title", "cite")) for s in payload.get("sources")
+                      or [] if isinstance(s, dict)]
+        elif record.tool == "read_web_page":
+            source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+            texts.append(" ".join([str(payload.get("content", "")), str(source.get("cite", ""))]))
+        else:
+            texts += [str(h.get("snippet", "")) + " " + str(h.get("title", "")) for h in payload.get("results") or []
+                      if isinstance(h, dict)]
+    return texts
+
+
+def unbacked_numbers(executions: Iterable[Any], answer: str, request: str = "") -> list[str]:
+    """Numbers in the answer that no retrieved text (nor the request) contains; small counts are ignored."""
+
+    known: set[str] = set()
+    values: set[float] = set()
+    for text in [*_source_texts(executions), request]:
+        for token in _NUMBER.findall(text):
+            forms = _number_forms(token)
+            known |= forms
+            values |= {v for form in forms if (v := _as_float(form)) is not None}
+    text = _LINK.sub(" ", answer.partition(SOURCES_MARKER)[0])
+    missing = []
+    for token in dict.fromkeys(t.strip() for t in _NUMBER.findall(text)):
+        forms = _number_forms(token)
+        if all((v := _as_float(f)) is not None and v < 10 and "." not in f for f in forms):
+            continue  # list numbers and small counts
+        if forms & known or any(_rounds_to(form, values) for form in forms):
+            continue
+        missing.append(token)
+    return missing
+
+
+def _as_float(form: str) -> float | None:
+    try:
+        return float(form) if form.count(".") <= 1 else None  # 3.15.3 is a version, not a number
+    except ValueError:
+        return None
+
+
+def _rounds_to(form: str, values: set[float]) -> bool:
+    """``36.95`` (million) or ``14.2`` is a rounding of a source value such as 36,954,512 or 14,195,730."""
+
+    number = _as_float(form)
+    if number is None:
+        return False
+    half_step = 0.5 * 10 ** -(len(form.partition(".")[2]))
+    return any(abs(number * scale - value) <= half_step * scale + 1e-9
+               for scale in (1, 1e3, 1e6, 1e9) for value in values)
+
+
+_SOURCE_ID = re.compile(r"\bS([1-9])\b")
+
+
+def _research_ids(executions: Iterable[Any]) -> dict[str, str]:
+    """Source id digit → execution id, for the ``S1``… ids research_web gave this task."""
+
+    found: dict[str, str] = {}
+    for record in executions:
+        if record.tool == "research_web" and record.status == "completed" and record.ok:
+            for source in _payload(record).get("sources") or []:
+                if isinstance(source, dict) and str(source.get("id", "")).startswith("S"):
+                    found.setdefault(str(source["id"])[1:], record.id)
+    return found
+
+
+def check_sources(executions: list[Any], answer: str) -> list[Check]:
+    """Roadmap 6.5: web facts in the answer are cited, and every cited web link was really retrieved."""
+
+    read, searched = retrieved_sources(executions)
+    if not read and not searched:
+        return []
+    own, marker, _footer = (answer or "").partition(SOURCES_MARKER)
+    links = [link for link in dict.fromkeys(_norm_url(m) for m in links_in(own))
+             if "/generated-files/" not in link]
+    checks = []
+    cited = [link for link in links if link in read]
+    for link in links:
+        if link in read:
+            continue
+        if link in searched:
+            checks.append(Check("answer_source", link, UNAVAILABLE, [],
+                                "cited from a search snippet; the page itself was not read"))
+        else:
+            checks.append(Check("answer_source", link, FAILED, [],
+                                "the answer links a web page this task did not retrieve"))
+    research_ids = _research_ids(executions)
+    by_id = sorted({research_ids[sid] for sid in _SOURCE_ID.findall(own) if sid in research_ids})
+    if cited or by_id:
+        evidence = sorted({read[link] for link in cited} | set(by_id))
+        checks.append(Check("answer_source", "citations", PASSED, evidence,
+                            f"{len(cited)} cited link(s) and {len(by_id)} source id(s) retrieved in this task"))
+    elif read:
+        checks.append(Check("answer_source", "citations", UNAVAILABLE if marker else FAILED, [],
+                            "the model cited no source; SOLOMON listed the pages read" if marker
+                            else "the answer uses web research but cites none of the pages read"))
+    elif not any(link in searched for link in links):
+        checks.append(Check("answer_source", "citations", UNAVAILABLE, [],
+                            "the answer is based on search snippets only; no page was read"))
+    if read or searched:
+        missing = unbacked_numbers(executions, answer or "")
+        checks.append(Check("answer_numbers", "numbers", UNAVAILABLE if missing else PASSED, [],
+                            ("not found in the sources read (computed or unsupported): " + ", ".join(missing[:8]))
+                            if missing else "every number in the answer appears in the sources read"))
+    return checks
+
+
 VERIFIERS: dict[str, str] = {
+    "answer_source": "every web link in the answer was retrieved by this task, and web answers cite a source",
+    "answer_numbers": "every number in a web answer appears in the text the sources returned",
     "plan_step": "ledger evidence for each planned tool step",
     "spreadsheet": "validate_excel_workbook (LibreOffice recalculation and structure)",
     "spreadsheet_values": "read_excel_workbook: computed results are in the workbook",
@@ -293,7 +521,7 @@ VERIFIERS: dict[str, str] = {
     "schema": "tool input and output schemas are enforced by the executor at every call",
     "program_tests": "unavailable: no code tools yet (Phase 7)",
     "document": "unavailable: generated documents other than workbooks do not exist yet",
-    "browser": "unavailable: no browser tools yet (Phase 6)",
+    "browser": "unavailable: no browser tools yet (Phase 6.7)",
     "visual": "unavailable: no screen tools yet (Phase 6+)",
 }
 
@@ -309,4 +537,5 @@ def verify(*, plan_steps: Iterable[Any], executions: list[Any], answer: str,
     checks += spreadsheets
     checks += check_values(executions, target_workbooks(executions, answer or ""), fields_of, inspect)
     checks += check_answer(executions, answer or "", spreadsheets)
+    checks += check_sources(executions, answer or "")
     return VerificationReport(verdict_of(checks), checks)

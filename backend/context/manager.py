@@ -663,17 +663,24 @@ class TaskContext:
         self.manager.sleep(seconds)
         self._check_cancel()
 
-    def completion_note(self) -> str:
-        """Planned tool steps the ledger does not show as done (5.2); "" when none or unplanned."""
+    def completion_note(self, answer: str = "") -> str:
+        """SOLOMON's own notes after the answer: the pages read when the model cited none (6.5), and
+        planned tool steps the ledger does not show as done (5.2); "" when there is nothing to add."""
 
-        if self.plan is None:
-            return ""
         try:
-            note = plan_completion_note(self.plan, self.store.executions(self.task_id), self.sections.request)
+            sources = verification.citation_footer(self.store.executions(self.task_id), answer, self.sections.request)
+        except Exception:
+            logger.exception("Task %s: could not list its sources", self.task_id)
+            sources = ""
+        if self.plan is None:
+            return sources
+        try:
+            note = sources + plan_completion_note(self.plan, self.store.executions(self.task_id),
+                                                  self.sections.request)
         except Exception:
             logger.exception("Task %s: could not check its plan", self.task_id)
-            return ""
-        if note:
+            return sources
+        if note != sources:
             logger.warning("Task %s: answered with planned steps not done", self.task_id)
             self._record_planning(PlanOutcome("plan", "answered with planned steps not done", self.plan,
                                               self.plan_record.id if self.plan_record else None))

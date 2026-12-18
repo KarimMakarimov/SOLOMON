@@ -9,16 +9,22 @@ from .registry import ToolRegistry
 from .spec import RiskLevel, ToolError, ToolErrorCode, ToolResult, ToolSpec
 
 
-def build_default_registry() -> ToolRegistry:
+def build_default_registry(internet_engine=None) -> ToolRegistry:
     """Return the registry of tools enabled in the application.
 
     Order matters: it is the order in which tools are presented to the model.
+    Web tools are registered only with an ``internet_engine`` (``SOLOMON_INTERNET=on``).
     """
 
     from .builtin.calculators import CALCULATOR_TOOLS
     from .builtin.excel import EXCEL_TOOL_SPECS
 
-    return ToolRegistry([*CALCULATOR_TOOLS, *EXCEL_TOOL_SPECS])
+    web = []
+    if internet_engine is not None:
+        from .builtin.web import web_tools
+
+        web = web_tools(internet_engine)
+    return ToolRegistry([*CALCULATOR_TOOLS, *EXCEL_TOOL_SPECS, *web])
 
 
 __all__ = [

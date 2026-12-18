@@ -54,7 +54,7 @@ class FetchRefused(Exception):
 
 @dataclass(frozen=True)
 class FetchLimits:
-    max_bytes: int = 2_000_000
+    max_bytes: int = 5_000_000  # large encyclopaedia articles are 2–3 MB of HTML
     connect_timeout_s: float = 5.0
     total_timeout_s: float = 20.0
     max_redirects: int = 5

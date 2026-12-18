@@ -58,6 +58,11 @@ Context Manager (roadmap 5.1; see ``context/``):
 | ``temperature`` / ``top_p`` / ``top_k`` | ``SOLOMON_TEMPERATURE`` / ``SOLOMON_TOP_P`` / ``SOLOMON_TOP_K`` | unset: the model profile's sampling (5.10); set: override it for agent turns (evaluation) |
 | ``max_turn_output_tokens`` | ``SOLOMON_MAX_TURN_OUTPUT_TOKENS`` | ``4096`` (256–65536) tokens one agent turn may write; stops a repetition loop early (5.10) |
 | ``model_retries`` | ``SOLOMON_MODEL_RETRIES`` | ``3`` (0–3) repeats of a model turn that failed before any output (5.7) |
+| ``internet`` | ``SOLOMON_INTERNET`` (``on``/``off``) | ``off``: no web tools and no research agent until the user turns it on (6.6) |
+| ``search_provider`` | ``SOLOMON_SEARCH_PROVIDER`` (``wikipedia``/``searxng``) | ``wikipedia`` (6.3) |
+| ``searxng_url`` | ``SOLOMON_SEARXNG_URL`` | empty; the user's SearXNG instance for ``searxng`` |
+| ``search_language`` | ``SOLOMON_SEARCH_LANGUAGE`` | ``en`` (Wikipedia language edition) |
+| ``web_page_ttl_s`` / ``web_search_ttl_s`` | ``SOLOMON_WEB_PAGE_TTL_S`` / ``SOLOMON_WEB_SEARCH_TTL_S`` | ``3600`` / ``900`` seconds in the web cache; 0 turns caching off (6.5) |
 | ``task_max_stalled_rounds`` | ``SOLOMON_TASK_MAX_STALLED_ROUNDS`` | ``3`` (1–25) tool rounds in a row without new successful work before the model must answer (5.8) |
 | ``task_max_seconds`` | ``SOLOMON_TASK_MAX_SECONDS`` | ``1800`` (30–86400) seconds per task, resumed runs included (5.6) |
 | ``step_max_seconds`` | ``SOLOMON_STEP_MAX_SECONDS`` | ``600`` (10–86400) seconds per plan step |
@@ -157,6 +162,12 @@ class Settings:
     top_p: float | None = None
     top_k: int | None = None
     task_max_stalled_rounds: int = 3
+    internet: bool = False
+    search_provider: str = "wikipedia"
+    searxng_url: str = ""
+    search_language: str = "en"
+    web_page_ttl_s: int = 3600
+    web_search_ttl_s: int = 900
     task_max_seconds: int = 1800
     step_max_seconds: int = 600
     task_max_llm_calls: int = 40
@@ -377,6 +388,13 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         top_p=read.optional_number("TOP_P", minimum=0.01, maximum=1),
         top_k=(int(k) if (k := read.optional_number("TOP_K", minimum=1, maximum=200)) is not None else None),
         task_max_stalled_rounds=read.integer("TASK_MAX_STALLED_ROUNDS", 3, minimum=1, maximum=25),
+        internet=read.choice("INTERNET", "off", ("on", "off")) == "on",
+        search_provider=read.choice("SEARCH_PROVIDER", "wikipedia", ("wikipedia", "searxng")),
+        searxng_url=read.text("SEARXNG_URL", ""),
+        search_language=read.choice("SEARCH_LANGUAGE", "en", ("en", "ru", "de", "fr", "es", "it", "uk", "kk",
+                                                              "uz", "tr", "pl", "pt", "zh", "ja")),
+        web_page_ttl_s=read.integer("WEB_PAGE_TTL_S", 3600, minimum=0, maximum=7 * 86400),
+        web_search_ttl_s=read.integer("WEB_SEARCH_TTL_S", 900, minimum=0, maximum=86400),
         task_max_seconds=read.integer("TASK_MAX_SECONDS", 1800, minimum=30, maximum=86400),
         step_max_seconds=read.integer("STEP_MAX_SECONDS", 600, minimum=10, maximum=86400),
         task_max_llm_calls=read.integer("TASK_MAX_LLM_CALLS", 40, minimum=2, maximum=1000),

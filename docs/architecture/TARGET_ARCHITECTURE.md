@@ -214,5 +214,5 @@ Moves happen incrementally with import shims; no big-bang restructuring.
 | ADR-001 | Canonical local model and llama-server parameters | **Decided 2026-12-17:** GPT-OSS-20B, `--fit on`, ctx 8192 |
 | ADR-002 | Migration tool (Alembic vs. plain SQL files) | Team preference |
 | ADR-003 | Vector store (pgvector vs. alternative) | Install feasibility, benchmark |
-| ADR-004 | Search provider for Internet Engine | Privacy, cost, availability |
+| ADR-004 | Search provider for Internet Engine | **Decided 2026-12-18:** Wikipedia API by default (no key); SearXNG self-hosted for the general web; no keyed or scraped engines (`INTERNET_ENGINE.md` §6.3) |
 | ADR-005 | Medium-risk default policy (allow+audit vs. ask) | User preference |
