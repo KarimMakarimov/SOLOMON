@@ -113,7 +113,8 @@ class ToolSpec:
     refuses a step that needs an id nothing provides.
     ``mechanism`` (roadmap 5.4) is how the tool acts; the Tool Router prefers
     the earliest mechanism in :data:`MECHANISM_ORDER` among tools that do the
-    same work.
+    same work. ``evidence_fields`` (roadmap 5.9) are the result fields that
+    carry the tool's answer, which the verifier looks for in artifacts.
     """
 
     name: str
@@ -127,6 +128,9 @@ class ToolSpec:
     capability: str = "general"
     produces: frozenset[str] = field(default_factory=frozenset)
     mechanism: Mechanism = Mechanism.NATIVE
+    # Roadmap 5.9: result fields that are the tool's answer. The verifier checks
+    # that a workbook built in the same task carries these values.
+    evidence_fields: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not TOOL_NAME_PATTERN.fullmatch(self.name):

@@ -95,6 +95,7 @@ CALCULATOR_TOOLS = [
         risk_level=RiskLevel.LOW,
         idempotent=True,  # pure calculation
         capability="calculation",
+        evidence_fields=frozenset({"area"}),
         permissions=frozenset(),
         timeout_s=5.0,
     ),
@@ -118,6 +119,7 @@ CALCULATOR_TOOLS = [
         risk_level=RiskLevel.LOW,
         idempotent=True,  # pure calculation
         capability="calculation",
+        evidence_fields=frozenset({"average"}),
         permissions=frozenset(),
         timeout_s=5.0,
     ),
@@ -136,6 +138,7 @@ CALCULATOR_TOOLS = [
         risk_level=RiskLevel.LOW,
         idempotent=True,  # pure calculation
         capability="calculation",
+        evidence_fields=frozenset({"fahrenheit"}),
         permissions=frozenset(),
         timeout_s=5.0,
     ),

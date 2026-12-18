@@ -547,7 +547,7 @@ def generate_reply(
             for event in events:
                 if isinstance(event, AgentFinished):
                     text = event.text + task.completion_note()
-                    task.finish("completed")
+                    task.finish("completed", answer=text)
                     return text
         raise RuntimeError("The agent finished without an answer.")
 
@@ -835,7 +835,7 @@ def _run_task_events(task, conversation_id: int | None, user_content: str | None
                 )
                 logger.info("Conversation %s saved", conversation_id)
 
-            final = task.finish("completed")
+            final = task.finish("completed", answer=answer)
             logger.info("Agent streaming completed (%s)", final)
             yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready",
                                   "task_id": task.task_id, "task_status": final,

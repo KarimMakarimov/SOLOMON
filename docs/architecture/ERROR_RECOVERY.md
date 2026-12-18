@@ -16,7 +16,7 @@ Every error code (model or tool) maps to one failure class, and each class has o
 | application unavailable | `APPLICATION_UNAVAILABLE` | automatic | 2 · 1, 3 s | **yes** | as the tool's policy | continue | non-idempotent calls are reported, not repeated |
 | network failure | `NETWORK_ERROR` (also a handler's `ConnectionError`) | automatic | 2 · 1, 3 s | **yes** | as the tool's policy | continue | as above |
 | budget exhausted | `BUDGET_EXCEEDED` | none | — | — | the user (raise the limit) | resume (ends `interrupted`) | completed steps kept |
-| verification failure | verifier (5.9) | one correction turn | 1 | — | as the tool's policy | continue | the failed result is reported |
+| verification failure | verifier (5.9) | none | — | — | the user decides what to redo | none (ends `partially_completed`) | the failed checks are reported with their evidence |
 | missing information | the planner's question | none: ask once | — | — | the user | continue | none needed |
 | state failure | `CONTEXT_CHECKPOINT_FAILED`, `CONTEXT_RESTORE_FAILED` | none | — | — | none | none | the ledger keeps completed steps |
 | cancelled / internal | `TASK_CANCELLED`, `INTERNAL_ERROR`, `MODEL_ERROR` | none | — | — | none | none | completed steps kept |

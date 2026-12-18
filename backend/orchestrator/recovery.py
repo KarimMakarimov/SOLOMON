@@ -87,8 +87,8 @@ POLICIES: dict[Failure, RecoveryPolicy] = {
         "none", 0, (), False, "user", "resume", "completed steps are kept",
         "stop the task as interrupted; it can be resumed after the limit is raised"),
     Failure.VERIFICATION_FAILURE: RecoveryPolicy(
-        "model", 1, (), False, "policy", "continue", "the failed result is reported, never hidden",
-        "one correction turn with the verifier's findings (5.9); then end partially completed"),
+        "none", 0, (), False, "user", "none", "the failed checks are reported, never hidden",
+        "end partially completed with the verifier's checks and evidence (5.9); the user decides what to redo"),
     Failure.MISSING_INFORMATION: RecoveryPolicy(
         "none", 0, (), False, "user", "continue", NO_COMPENSATION,
         "ask the user once (the planner's question); never ask twice in a row"),

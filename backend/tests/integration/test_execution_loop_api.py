@@ -58,7 +58,8 @@ def test_rounds_without_progress_end_the_tool_use_and_the_model_answers(monkeypa
     complete = next(e for e in events if e.get("status") == "complete")
     assert complete["task_status"] == "partially_completed"
     assert complete["completion"] == {"steps_completed": 0, "steps_total": 1, "current_step": "s1",
-                                      "tool_calls": 3, "model_calls": 5, "stopped_without_progress": True}
+                                      "tool_calls": 3, "model_calls": 5, "stopped_without_progress": True,
+                                      "verification": "verification_failed"}
     task = api.CONTEXT_STORE.latest_task(71, ("partially_completed",))
     stall = [e for e in api.CONTEXT_STORE.task_events(task.id) if e.kind == "no_progress"]
     assert [e.details for e in stall] == [{"round": 3, "stalled_rounds": 3, "limit": 3}]

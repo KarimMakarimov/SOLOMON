@@ -23,6 +23,7 @@ interrupted task's state so the model does not redo or invent its steps.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -56,7 +57,7 @@ from orchestrator.plan import normalize as normalize_plan
 from orchestrator.router import Routing, route
 from orchestrator.tool_router import ToolRouter
 from orchestrator import state as states
-from orchestrator import recovery
+from orchestrator import recovery, verification
 from orchestrator.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 
 from .store import ContextStore, PlanRecord, TaskRecord
@@ -352,6 +353,54 @@ class ContextManager:
             return False
 
 
+class _SelfValidation:
+    """Lets the verifier run a read-only validation tool itself, through the ledger (5.9)."""
+
+    def __init__(self, context: "TaskContext") -> None:
+        self.context = context
+
+    def __call__(self, workbook_id: str) -> None:
+        self._run(verification.VALIDATE_WORKBOOK, {"workbook_id": workbook_id})
+
+    def read_back(self, workbook_id: str) -> tuple[list[float], str] | None:
+        """Document inspection: the workbook's numbers, read with the read-only tool."""
+
+        ran = self._run("read_excel_workbook", {"workbook_id": workbook_id, "include_formulas": False})
+        if ran is None:
+            return None
+        content, execution_id = ran
+        try:
+            payload = json.loads(content)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            return None
+        sheets = (payload.get("result") or {}).get("sheets") or []
+        return verification.numbers_in([sheet.get("preview_rows") for sheet in sheets]), execution_id
+
+    def _run(self, tool: str, arguments: dict[str, Any]) -> tuple[str, str] | None:
+        """Run a read-only tool for the verifier, through the ledger, if this task may use it."""
+
+        context = self.context
+        spec = context.manager.lookup(tool)
+        routing = context.routing
+        if spec is None or not spec.idempotent or (routing is not None and tool not in routing.tools):
+            return None  # not available to this task: the check shows as unavailable
+        call_id = f"verify_{uuid.uuid4().hex[:12]}"
+        tool_call = {"id": call_id, "type": "function",
+                     "function": {"name": tool, "arguments": json.dumps(arguments)}}
+        context._event("verification_run", {"tool": tool, "workbook_id": arguments.get("workbook_id"),
+                                             "call_id": call_id})
+        try:
+            return context.ledger.run(tool_call, call_id, context.rounds_used, context._routed_execute, None)
+        except Exception:
+            logger.exception("Task %s: the verifier's own %s failed", context.task_id, tool)
+            return None
+
+    def executions(self) -> list[Any]:
+        return self.context.store.executions(self.context.task_id)
+
+
 NO_PROGRESS_NOTE = ("SOLOMON: the last tool calls made no progress. Do not call tools again. Answer now with "
                     "what the tool results show, and say plainly what is not done.")
 
@@ -421,6 +470,7 @@ class TaskContext:
         self.answer_now = False
         self.current_step: str | None = None
         self.steps_started: set[str] = set()
+        self.verification: str | None = None  # verdict of 5.9, once finished
         self.turn_started = 0.0
         self.base_rounds = 0  # a resumed task (5.5) counts on from its earlier runs
         self.base_tool_calls = 0
@@ -821,23 +871,25 @@ class TaskContext:
                 self.budget.step_advanced()
                 self._event("step_completed", {"step": step.id, "tool": step.tool, "calls": step.done_calls})
 
-    def _verify(self) -> tuple[str, dict[str, Any]]:
-        """Completed or partially completed, from the records (5.5; the full verifier is 5.9)."""
+    def _verify(self, answer: str) -> tuple[str, dict[str, Any]]:
+        """The final state from evidence (5.9): ledger records and SOLOMON's own validation runs."""
 
         executions = self.store.executions(self.task_id)
-        missing: list[dict[str, Any]] = []
-        if self.plan is not None:
-            steps, _ = plan_progress(self.plan, executions, finished=True)
-            missing = [{"step": s.id, "tool": s.tool, "done_calls": s.done_calls, "calls": s.calls}
-                       for s in steps if s.tool and s.status != "completed"]
-        last_validation: dict[str, Any] = {}
-        for record in executions:
-            if record.tool.startswith("validate_") and record.status in ("completed", "failed"):
-                last_validation[record.tool] = {"execution_id": record.id, "ok": bool(record.ok)}
-        failed_validations = [v for v in last_validation.values() if not v["ok"]]
-        outcome = states.PARTIALLY_COMPLETED if missing or failed_validations else states.COMPLETED
-        return outcome, {"planned_steps_missing": missing, "validations": list(last_validation.values()),
-                         "outcome": outcome}
+        steps = plan_progress(self.plan, executions, finished=True)[0] if self.plan is not None else []
+        try:
+            report = verification.verify(plan_steps=steps, executions=executions, answer=answer,
+                                         validate=_SelfValidation(self), fields_of=self._evidence_fields,
+                                         inspect=_SelfValidation(self).read_back)
+        except Exception:  # verification must never lose the answer; it cannot vouch for it either
+            logger.exception("Task %s: verification failed to run", self.task_id)
+            report = verification.VerificationReport(verification.Verdict.VERIFICATION_UNAVAILABLE, [
+                verification.Check("verifier", "task", verification.UNAVAILABLE, [], "the verifier failed")])
+        self.verification = report.verdict.value
+        return report.task_status, report.as_dict()
+
+    def _evidence_fields(self, tool: str) -> frozenset[str]:
+        spec = self.manager.lookup(tool)
+        return getattr(spec, "evidence_fields", frozenset()) if spec is not None else frozenset()
 
     def _check_progress(self, round_number: int) -> None:
         """A tool round without new successful work is stalled; too many in a row end the tool use (5.8)."""
@@ -863,7 +915,8 @@ class TaskContext:
         done = len(self.steps_done)
         return {"steps_completed": min(done, steps_total), "steps_total": steps_total,
                 "current_step": self.current_step, "tool_calls": self.tool_calls_used,
-                "model_calls": self.budget.usage.llm_calls, "stopped_without_progress": self.answer_now}
+                "model_calls": self.budget.usage.llm_calls, "stopped_without_progress": self.answer_now,
+                "verification": self.verification}
 
     def round_finished(self, messages, round_number, tool_calls_used) -> list[AgentEvent]:
         self._check_progress(round_number)
@@ -908,7 +961,7 @@ class TaskContext:
         event = self._compact_and_handoff(messages, round_number, pinned, budget)
         return [event] if event else []
 
-    def finish(self, status: str, error_code: str | None = None) -> str:
+    def finish(self, status: str, error_code: str | None = None, *, answer: str = "") -> str:
         """End the task; a "completed" run is verified first and may end partially completed.
 
         Returns the final state. Never raises: the answer is already with the user.
@@ -927,8 +980,8 @@ class TaskContext:
                 raise _AlreadyEnded
             if status == states.COMPLETED and self.state == states.RUNNING:
                 self._transition(states.VERIFYING)
-                status, verification = self._verify()
-                self._event("verification", verification)
+                status, report = self._verify(answer)
+                self._event("verification", report)
             if status != states.COMPLETED and self.plan is not None:
                 done = {s.id for s in plan_progress(self.plan, self.store.executions(self.task_id),
                                                     finished=True)[0] if s.status == "completed"}
