@@ -55,6 +55,12 @@ Context Manager (roadmap 5.1; see ``context/``):
 | ``planner`` | ``SOLOMON_PLANNER`` | ``on``: one planning call per request turns it into a validated plan (roadmap 5.2); ``off`` = unplanned agent loop |
 | ``planner_max_steps`` | ``SOLOMON_PLANNER_MAX_STEPS`` | ``8`` (1–12) steps per plan |
 | ``planner_timeout_s`` | ``SOLOMON_PLANNER_TIMEOUT_S`` | ``60`` (5–600) seconds per planning call |
+| ``task_max_seconds`` | ``SOLOMON_TASK_MAX_SECONDS`` | ``1800`` (30–86400) seconds per task, resumed runs included (5.6) |
+| ``step_max_seconds`` | ``SOLOMON_STEP_MAX_SECONDS`` | ``600`` (10–86400) seconds per plan step |
+| ``task_max_llm_calls`` | ``SOLOMON_TASK_MAX_LLM_CALLS`` | ``40`` (2–1000) model calls per task, planning included |
+| ``task_max_retries`` | ``SOLOMON_TASK_MAX_RETRIES`` | ``3`` (0–50) calls to a tool whose previous call failed |
+| ``task_max_input_tokens`` | ``SOLOMON_TASK_MAX_INPUT_TOKENS`` | ``1000000`` (10000–100000000) prompt tokens per task |
+| ``task_max_output_tokens`` | ``SOLOMON_TASK_MAX_OUTPUT_TOKENS`` | ``60000`` (1000–10000000) tokens the model writes per task |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
 
@@ -141,6 +147,12 @@ class Settings:
     planner: bool = True
     planner_max_steps: int = 8
     planner_timeout_s: int = 60
+    task_max_seconds: int = 1800
+    step_max_seconds: int = 600
+    task_max_llm_calls: int = 40
+    task_max_retries: int = 3
+    task_max_input_tokens: int = 1_000_000
+    task_max_output_tokens: int = 60_000
     medium_risk_policy: str = "ask"
     high_risk_policy: str = "ask"
     deny_tools: tuple[str, ...] = ()
@@ -334,6 +346,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         planner=read.choice("PLANNER", "on", ("on", "off")) == "on",
         planner_max_steps=read.integer("PLANNER_MAX_STEPS", 8, minimum=1, maximum=12),
         planner_timeout_s=read.integer("PLANNER_TIMEOUT_S", 60, minimum=5, maximum=600),
+        task_max_seconds=read.integer("TASK_MAX_SECONDS", 1800, minimum=30, maximum=86400),
+        step_max_seconds=read.integer("STEP_MAX_SECONDS", 600, minimum=10, maximum=86400),
+        task_max_llm_calls=read.integer("TASK_MAX_LLM_CALLS", 40, minimum=2, maximum=1000),
+        task_max_retries=read.integer("TASK_MAX_RETRIES", 3, minimum=0, maximum=50),
+        task_max_input_tokens=read.integer("TASK_MAX_INPUT_TOKENS", 1_000_000, minimum=10_000, maximum=100_000_000),
+        task_max_output_tokens=read.integer("TASK_MAX_OUTPUT_TOKENS", 60_000, minimum=1000, maximum=10_000_000),
         medium_risk_policy=read.choice("MEDIUM_RISK_POLICY", "ask", ("allow", "ask", "deny")),
         high_risk_policy=read.choice("HIGH_RISK_POLICY", "ask", ("ask", "deny")),
         deny_tools=read.names("DENY_TOOLS"),

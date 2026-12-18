@@ -55,6 +55,7 @@ from orchestrator.plan import normalize as normalize_plan
 from orchestrator.router import Routing, route
 from orchestrator.tool_router import ToolRouter
 from orchestrator import state as states
+from orchestrator.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 
 from .store import ContextStore, PlanRecord, TaskRecord
 from .tokens import TokenCounter
@@ -232,6 +233,8 @@ class ContextManager:
         context.base_rounds, context.base_tool_calls = task.rounds_used, task.tool_calls_used
         context.rounds_used, context.tool_calls_used = task.rounds_used, task.tool_calls_used
         context.prompt_tokens_total = task.prompt_tokens_total
+        context.completion_tokens_total = task.completion_tokens_total
+        context.budget = BudgetTracker.restore(context.budget.limits, task.budget)
         context.clarify_allowed = False
         record = self.store.get_plan(task.active_plan_id) if task.active_plan_id else None
         if record is not None and record.mode == "plan":
@@ -379,6 +382,7 @@ class TaskContext:
         self.rounds_used = 0
         self.tool_calls_used = 0
         self.prompt_tokens_total = 0
+        self.completion_tokens_total = 0
         self.last_report: ContextReport | None = None
         self.compactions = 0
         self.floor = 0  # prompt tokens right after the last handoff
@@ -388,6 +392,8 @@ class TaskContext:
         self.plan_record: PlanRecord | None = None
         self.routing: Routing | None = None
         self.state = task.status
+        self.budget = BudgetTracker(BudgetLimits.from_settings(manager.settings, tool_calls=max_tool_calls))
+        self.turn_started = 0.0
         self.base_rounds = 0  # a resumed task (5.5) counts on from its earlier runs
         self.base_tool_calls = 0
         self.cancel_requested = False
@@ -418,6 +424,14 @@ class TaskContext:
                               documents=documents, clarify_allowed=self.clarify_allowed,
                               max_tool_calls=self.max_tool_calls)
         planner_ms = sum(attempt.ms for attempt in result.attempts)
+        for attempt in result.attempts:  # planning calls count against the task's model budgets (5.6)
+            if attempt.prompt_tokens or attempt.completion_tokens or attempt.raw is not None:
+                self.budget.record_call(prompt_tokens=attempt.prompt_tokens, output_tokens=attempt.completion_tokens,
+                                        seconds=attempt.ms / 1000)
+                self.prompt_tokens_total += attempt.prompt_tokens
+                self.completion_tokens_total += attempt.completion_tokens
+        if result.plan is not None:
+            self.budget.usage.steps_planned = len(result.plan.steps)
         accepted = result.accepted
         tool_selection: list[dict[str, Any]] = []
         if result.plan is not None and self.manager.tool_router is not None:
@@ -513,6 +527,12 @@ class TaskContext:
             allowed = router.check_call(name, routing.tools if routing is not None else None).allowed
         else:  # no registry: only the routing (if any) restricts
             allowed = routing is None or name in routing.tools or self.manager.lookup(str(name)) is None
+        refusal = self.budget.retry_refusal(str(name)) if allowed else None
+        if refusal is not None:
+            self._event("budget_exceeded", {"budget": "retries", "tool": name, "used": self.budget.usage.retries,
+                                            "limit": self.budget.limits.retries})
+            return ToolResult(ok=False, tool=str(name), call_id=str(call_id or ""),
+                              error=ToolError(code=ToolErrorCode.BUDGET_EXCEEDED, message=refusal))
         # Unknown names go on to the executor, which answers UNKNOWN_TOOL as before.
         if not allowed:
             logger.warning("Task %s: refused %s, not given to agents %s", self.task_id, name,
@@ -571,6 +591,13 @@ class TaskContext:
         budget = self.manager.budget()
         fitted = self.manager.composer.fit(self._sections(messages), budget)
         report = fitted.report
+        try:
+            output_left = self.budget.check_turn(report.prompt_tokens)
+        except BudgetExceeded as exceeded:
+            self._budget_stop(exceeded)
+        max_tokens = fitted.max_tokens if fitted.max_tokens is None else min(fitted.max_tokens, output_left)
+        self.budget.record_call(prompt_tokens=report.prompt_tokens)
+        self.turn_started = self.budget.clock()
         self.last_report = report
         self.prompt_tokens_total += report.prompt_tokens
         if round_number == 1:
@@ -580,8 +607,25 @@ class TaskContext:
             self.manager.stats.last_report = {"task_id": self.task_id, "round": round_number, **report.as_dict()}
         logger.info("Task %s round %s: prompt %s tokens (pinned %s, usable %s, compact at %s), max_tokens %s",
                     self.task_id, round_number, report.prompt_tokens, report.pinned_tokens, report.usable,
-                    report.compact_at, fitted.max_tokens)
-        return fitted.messages, fitted.max_tokens
+                    report.compact_at, max_tokens)
+        return fitted.messages, max_tokens
+
+    def turn_output(self, round_number: int, text: str, tool_calls: list[Any]) -> None:
+        """Loop hook: count what the model wrote this turn (the output-token budget, 5.6)."""
+
+        written = text + "".join(f"{getattr(c, 'name', '')}{getattr(c, 'arguments', '')}" for c in tool_calls or [])
+        try:
+            tokens = self.manager.counter.count_text(written) if written else 0
+        except Exception:  # the count needs the model server; estimate rather than stop the task
+            tokens = len(written) // 3
+        self.budget.record_output(tokens, self.budget.clock() - self.turn_started)
+        self.completion_tokens_total += tokens
+
+    def _budget_stop(self, exceeded: BudgetExceeded) -> None:
+        self._event("budget_exceeded", {"budget": exceeded.budget, "used": exceeded.used, "limit": exceeded.limit})
+        logger.warning("Task %s: %s", self.task_id, exceeded)
+        raise LLMError(ErrorCode.BUDGET_EXCEEDED, message=f"SOLOMON stopped the task: {exceeded}. Completed "
+                       "steps are kept.", cause=str(exceeded))
 
     def turn_finished(self, round_number, finish_reason):
         self.rounds_used = max(self.rounds_used, self.base_rounds + round_number)
@@ -607,6 +651,7 @@ class TaskContext:
         else:
             self._transition(states.WAITING_FOR_TOOL, expected=[states.RUNNING],
                              details={"call_id": call_id, "tool": name, "step": step, "round": round_number})
+        started = self.budget.clock()
         try:
             content, execution_id = self.ledger.run(tool_call, call_id, round_number, self._routed_execute,
                                                     approval)
@@ -617,10 +662,14 @@ class TaskContext:
         self.refs[call_id] = execution_id
         record = self.store.get_execution(execution_id)
         ok = bool(record.ok) if record is not None else None
-        error = (record.result or {}).get("error") if record is not None and isinstance(record.result, dict) else None
+        # The ledger stores the tool's payload with the error code beside the message.
+        error_code = (record.result or {}).get("code") if record is not None and isinstance(record.result, dict) \
+            else None
+        if error_code != ToolErrorCode.BUDGET_EXCEEDED.value:
+            self.budget.record_tool(str(name), bool(ok), self.budget.clock() - started)
         self._transition(states.RUNNING, details={
             "call_id": call_id, "tool": name, "step": step, "execution_id": execution_id, "ok": ok,
-            "error_code": error.get("code") if isinstance(error, dict) else None})
+            "error_code": error_code})
         self._record_steps()
         return content
 
@@ -693,6 +742,7 @@ class TaskContext:
         for step in steps:
             if step.tool and step.status == "completed" and step.id not in self.steps_done:
                 self.steps_done.add(step.id)
+                self.budget.step_advanced()
                 self._event("step_completed", {"step": step.id, "tool": step.tool, "calls": step.done_calls})
 
     def _verify(self) -> tuple[str, dict[str, Any]]:
@@ -718,7 +768,8 @@ class TaskContext:
         self.tool_calls_used = self.base_tool_calls + tool_calls_used
         self._write(lambda: self.store.update_task(
             self.task_id, rounds_used=self.rounds_used, tool_calls_used=self.tool_calls_used,
-            prompt_tokens_total=self.prompt_tokens_total,
+            prompt_tokens_total=self.prompt_tokens_total, completion_tokens_total=self.completion_tokens_total,
+            budget=self.budget.snapshot(),
         ), "update the task's counters")
         budget = self.manager.budget()
         sections = self._sections(messages)
@@ -755,7 +806,8 @@ class TaskContext:
         with _LIVE_LOCK:
             _LIVE.pop(self.task_id, None)
         counters = {"rounds_used": self.rounds_used, "tool_calls_used": self.tool_calls_used,
-                    "prompt_tokens_total": self.prompt_tokens_total}
+                    "prompt_tokens_total": self.prompt_tokens_total,
+                    "completion_tokens_total": self.completion_tokens_total, "budget": self.budget.snapshot()}
         try:
             if self.state in states.TERMINAL:
                 raise _AlreadyEnded

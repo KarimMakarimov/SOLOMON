@@ -109,7 +109,9 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
         "tool_selection": derived.get("tool_selection", []),
         "budget": {"max_rounds": max_rounds, "max_tool_calls": max_tool_calls,
                    "rounds_used": task.rounds_used, "tool_calls_used": task.tool_calls_used,
-                   "prompt_tokens_total": task.prompt_tokens_total},
+                   "prompt_tokens_total": task.prompt_tokens_total,
+                   "completion_tokens_total": task.completion_tokens_total,
+                   **(task.budget or {})},  # limits and usage of every budget (5.6)
         "current_state": {"status": task.status, "active_checkpoint_id": task.active_checkpoint_id,
                           "current_step": now},
         "tool_results": tool_results,

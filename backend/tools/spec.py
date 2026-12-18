@@ -73,6 +73,7 @@ class ToolErrorCode(str, Enum):
     TOOL_ERROR = "TOOL_ERROR"
     INVALID_OUTPUT = "INVALID_OUTPUT"
     INTERNAL_ERROR = "INTERNAL_ERROR"
+    BUDGET_EXCEEDED = "BUDGET_EXCEEDED"  # refused before running (roadmap 5.6)
 
 
 ToolHandler = Callable[[dict[str, Any]], Any]

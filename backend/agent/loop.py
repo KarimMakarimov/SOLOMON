@@ -165,6 +165,8 @@ def run_agent(
             turn = None
             if context:
                 context.turn_finished(round_number, finish_reason)
+                if hasattr(context, "turn_output"):
+                    context.turn_output(round_number, "".join(round_text), tool_calls)
 
             if not tool_calls:
                 if answer_round:

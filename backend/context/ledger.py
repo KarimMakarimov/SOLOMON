@@ -54,7 +54,7 @@ OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
 PRE_HANDLER_FAILURES = frozenset({
     ToolErrorCode.UNKNOWN_TOOL, ToolErrorCode.INVALID_REQUEST, ToolErrorCode.INVALID_ARGUMENTS,
     ToolErrorCode.APPROVAL_REQUIRED, ToolErrorCode.PERMISSION_DENIED, ToolErrorCode.APPROVAL_DENIED,
-    ToolErrorCode.APPROVAL_TIMEOUT,
+    ToolErrorCode.APPROVAL_TIMEOUT, ToolErrorCode.BUDGET_EXCEEDED,
 })
 
 DEDUPLICATED_NOTE = ("This exact call already ran earlier in this task; this is its recorded result. "

@@ -25,6 +25,8 @@ class ErrorCode(str, Enum):
     UNSUPPORTED_TASK = "UNSUPPORTED_TASK"
     # Task State Manager (roadmap 5.5): the user cancelled the task.
     TASK_CANCELLED = "TASK_CANCELLED"
+    # Execution budgets (roadmap 5.6): a task used up one of its budgets.
+    BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -38,6 +40,7 @@ HTTP_STATUS = {
     ErrorCode.MODEL_ERROR: 502,
     ErrorCode.UNSUPPORTED_TASK: 422,
     ErrorCode.TASK_CANCELLED: 409,
+    ErrorCode.BUDGET_EXCEEDED: 422,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 
@@ -57,6 +60,7 @@ MESSAGES = {
     ErrorCode.MODEL_ERROR: "The model could not produce an answer.",
     ErrorCode.UNSUPPORTED_TASK: "SOLOMON has no agent that may do what this task needs.",
     ErrorCode.TASK_CANCELLED: "The task was cancelled. Completed steps are kept.",
+    ErrorCode.BUDGET_EXCEEDED: "The task used up its execution budget and was stopped. Completed steps are kept.",
     ErrorCode.INTERNAL_ERROR: "Something went wrong while preparing the answer.",
 }
 

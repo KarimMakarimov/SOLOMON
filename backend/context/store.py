@@ -50,6 +50,7 @@ class TaskRecord:
     planning_outcome: str | None = None  # why there is no plan, or how it was made
     selected_agent: str | None = None  # the agent, or a workflow's agents joined with '+' (5.3)
     routing: dict[str, Any] | None = None  # the Agent Router's decision (5.3)
+    budget: dict[str, Any] | None = None  # {"limits", "usage"} (5.6)
 
 
 @dataclass
@@ -368,7 +369,7 @@ class InMemoryContextStore:
 
 _TASK_COLUMNS = ("id, conversation_id, goal, status, active_checkpoint_id, rounds_used, tool_calls_used, "
                  "prompt_tokens_total, completion_tokens_total, error_code, created_at, updated_at, "
-                 "plan_mode, active_plan_id, planning_outcome, selected_agent, routing")
+                 "plan_mode, active_plan_id, planning_outcome, selected_agent, routing, budget")
 _PLAN_COLUMNS = ("id, task_id, version, mode, source, status, body, body_sha256, derived, validation_errors, "
                  "planner_ms, prompt_tokens, completion_tokens, created_at")
 _EXECUTION_COLUMNS = ("id, task_id, call_id, round, tool, arguments_sha256, arguments_preview, idempotent, "
@@ -384,6 +385,9 @@ _EXECUTION_FIELDS = frozenset({"status", "ok", "result", "result_sha256", "resul
 
 def _str(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+_JSON_TASK_FIELDS = frozenset({"routing", "budget"})
 
 
 def _no_status(fields: dict[str, Any]) -> None:
@@ -407,7 +411,7 @@ def _insert_event(connection, task_id: str, kind: str, from_status: str | None, 
 
 def _task(row) -> TaskRecord:
     return TaskRecord(str(row[0]), row[1], row[2], row[3], _str(row[4]), *row[5:12], row[12], _str(row[13]),
-                      row[14], row[15], row[16])
+                      row[14], row[15], row[16], row[17])
 
 
 def _plan(row) -> PlanRecord:
@@ -442,12 +446,13 @@ class PostgresContextStore:
         with self._connect() as connection:
             connection.execute(
                 f"INSERT INTO tasks ({_TASK_COLUMNS}) VALUES "
-                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (task.id, task.conversation_id, task.goal, task.status, task.active_checkpoint_id,
                  task.rounds_used, task.tool_calls_used, task.prompt_tokens_total,
                  task.completion_tokens_total, task.error_code, task.created_at, task.updated_at,
                  task.plan_mode, task.active_plan_id, task.planning_outcome, task.selected_agent,
-                 Jsonb(task.routing) if task.routing is not None else None),
+                 Jsonb(task.routing) if task.routing is not None else None,
+                 Jsonb(task.budget) if task.budget is not None else None),
             )
             _insert_event(connection, task.id, "created", None, task.status, {"conversation_id": task.conversation_id})
 
@@ -464,7 +469,7 @@ class PostgresContextStore:
             _expect(task_id, current, to, expected)
             check_transition(task_id, current, to)
             names = ["status", *fields]
-            values = [to, *(Jsonb(v) if n == "routing" and v is not None else v for n, v in fields.items())]
+            values = [to, *(Jsonb(v) if n in _JSON_TASK_FIELDS and v is not None else v for n, v in fields.items())]
             connection.execute(
                 f"UPDATE tasks SET {', '.join(f'{name} = %s' for name in names)}, updated_at = NOW() WHERE id = %s",
                 (*values, task_id),
@@ -497,7 +502,7 @@ class PostgresContextStore:
         if unknown:
             raise ValueError(f"unknown task fields: {sorted(unknown)}")
         assignments = ", ".join(f"{name} = %s" for name in fields)
-        values = [Jsonb(value) if name == "routing" and value is not None else value
+        values = [Jsonb(value) if name in _JSON_TASK_FIELDS and value is not None else value
                   for name, value in fields.items()]
         with self._connect() as connection:
             connection.execute(

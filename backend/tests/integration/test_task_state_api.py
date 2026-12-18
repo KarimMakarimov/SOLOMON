@@ -197,3 +197,14 @@ def test_an_interrupted_task_resumes_under_its_id_without_repeating_work(monkeyp
         api.resume_task_stream(task_id)
     assert again.value.status_code == 409
     crashed.close()
+
+
+def test_a_failed_call_records_its_error_code(monkeypatch):
+    install(monkeypatch, reply(json.dumps(plan(("calculate_average", 1)))),
+            tool_turn(call("calculate_average", {"values": "x"})), reply("No."))
+
+    events = run(47)
+
+    task_id = next(e for e in events if e.get("type") == "plan")["task_id"]
+    back = [e for e in api.CONTEXT_STORE.task_events(task_id) if e.from_status == "waiting_for_tool"][0]
+    assert back.details["ok"] is False and back.details["error_code"] == "INVALID_ARGUMENTS"
