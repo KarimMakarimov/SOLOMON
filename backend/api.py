@@ -1,33 +1,21 @@
-import json
 import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager, closing
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from openai import OpenAI, Timeout
-from pydantic import BaseModel, Field
 
 
 from agent import (
     AgentEvent,
     AgentFinished,
-    ApprovalRequested,
-    ApprovalResolved,
     ChatModel,
-    ContextCompacted,
     EmptyModelResponse,
     ModelSettings,
-    ModelRetrying,
-    ModelWaiting,
-    RoundFinished,
-    RoundStarted,
-    TextDelta,
-    ToolFinished,
-    ToolStarted,
     run_agent,
 )
 import system_status
@@ -44,7 +32,10 @@ from document_engine.context.document_context_builder import (
     DocumentContextError,
 )
 from document_engine.documents_router import router as documents_router
-from document_agent.excel.tools import resolve_excel_workbook
+from app.routes.chats import router as chats_router
+from app.routes.files import router as files_router
+from app.schemas import ApprovalDecisionRequest, MessageRequest, TemporaryChatRequest
+from app.sse import _sse_payload, make_sse_event
 from security import audit
 from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
@@ -149,23 +140,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(documents_router)
+app.include_router(files_router)
+app.include_router(chats_router)
 app.add_middleware(ApiAccessMiddleware, access=API_ACCESS)
-
-@app.get("/generated-files/excel/{workbook_id}")
-def download_generated_excel(workbook_id: str):
-    """Download an Excel workbook created by the controlled SOLOMON tools."""
-    try:
-        resolved = resolve_excel_workbook(workbook_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if resolved is None:
-        raise HTTPException(status_code=404, detail="Generated workbook not found.")
-    workbook_path, download_name = resolved
-    return FileResponse(
-        path=str(workbook_path),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        filename=download_name,
-    )
 
 MODEL_BASE_URL = SETTINGS.model_base_url
 MODEL_NAME = SETTINGS.model_name
@@ -420,34 +397,6 @@ class _StreamApprovals:
 
 
 # ============================================================
-# REQUEST MODELS
-# ============================================================
-
-class MessageRequest(BaseModel):
-    content: str = Field(min_length=1, max_length=20000)
-    document_ids: list[str] = Field(default_factory=list, max_length=5)
-
-
-class RenameChatRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=80)
-
-
-class HistoryMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=20000)
-
-
-class ApprovalDecisionRequest(BaseModel):
-    decision: Literal["approve", "deny"]
-
-
-class TemporaryChatRequest(BaseModel):
-    content: str = Field(min_length=1, max_length=20000)
-    history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
-    document_ids: list[str] = Field(default_factory=list, max_length=5)
-
-
-# ============================================================
 # COMMON UTILITIES
 # ============================================================
 
@@ -639,12 +588,6 @@ def save_exchange(
         )
 
 
-def make_sse_event(data: dict[str, Any]) -> str:
-    """Convert a Python dictionary into a Server-Sent Event."""
-
-    return "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
-
-
 # ============================================================
 # STREAMING AGENT ADAPTER
 # ============================================================
@@ -658,102 +601,6 @@ def make_sse_event(data: dict[str, Any]) -> str:
 #   {"type": "approval_result", "id", "call_id", "name", "status", "round"}
 #   {"type": "error", "error": "..."}
 #   {"done": true}
-
-def _safe_event_arguments(raw_arguments: Any) -> Any:
-    """Return parsed tool arguments suitable for the UI activity feed."""
-    try:
-        parsed = json.loads(raw_arguments or "{}") if isinstance(raw_arguments, str) else raw_arguments
-        return parsed if isinstance(parsed, (dict, list, str, int, float, bool)) or parsed is None else str(parsed)
-    except (json.JSONDecodeError, TypeError):
-        return {"raw": str(raw_arguments)}
-
-
-def _sse_payload(event: AgentEvent) -> dict[str, Any]:
-    """Map an agent event (other than ``AgentFinished``) to its SSE payload."""
-
-    if isinstance(event, RoundStarted):
-        return {
-            "type": "agent_status",
-            "status": "thinking",
-            "message": "Analyzing request",
-            "round": event.round,
-        }
-    if isinstance(event, ModelRetrying):
-        return {
-            "type": "agent_status",
-            "status": "retrying_model",
-            "message": f"The model is not available ({event.code}); trying again in {event.delay_s:g} s",
-            "round": event.round,
-            "attempt": event.attempt,
-        }
-    if isinstance(event, ModelWaiting):
-        return {
-            "type": "agent_status",
-            "status": "waiting_for_model",
-            "message": "Waiting for the model (busy with another chat)",
-            "round": event.round,
-        }
-    if isinstance(event, TextDelta):
-        return {"token": event.text}
-    if isinstance(event, ToolStarted):
-        return {
-            "type": "tool_start",
-            "id": event.call_id,
-            "name": event.name,
-            "arguments": _safe_event_arguments(event.arguments),
-            "round": event.round,
-        }
-    if isinstance(event, ApprovalRequested):
-        return {
-            "type": "approval_required",
-            "id": event.approval_id,
-            "call_id": event.call_id,
-            "name": event.name,
-            "risk": event.risk_level,
-            "reason": event.reason,
-            "arguments": event.arguments_preview,
-            "expires_in_s": event.expires_in_s,
-            "round": event.round,
-        }
-    if isinstance(event, ApprovalResolved):
-        return {
-            "type": "approval_result",
-            "id": event.approval_id,
-            "call_id": event.call_id,
-            "name": event.name,
-            "status": event.status,
-            "round": event.round,
-        }
-    if isinstance(event, ToolFinished):
-        result_payload = event.payload()
-        return {
-            "type": "tool_result",
-            "id": event.call_id,
-            "name": event.name,
-            "ok": result_payload.get("ok") is True,
-            "result": result_payload.get("result"),
-            "error": result_payload.get("error"),
-            "round": event.round,
-        }
-    if isinstance(event, ContextCompacted):
-        return {
-            "type": "agent_status",
-            "status": "context_compacted",
-            "message": "Context compacted; continuing from the saved task state",
-            "round": event.round,
-            "checkpoint_id": event.checkpoint_id,
-            "tokens_before": event.tokens_before,
-            "tokens_after": event.prompt_tokens,
-        }
-    if isinstance(event, RoundFinished):
-        return {
-            "type": "agent_status",
-            "status": "checking",
-            "message": "Checking tool result",
-            "round": event.round,
-        }
-    raise TypeError(f"Unexpected agent event: {event!r}")
-
 
 def stream_model_response(
     history: list[dict[str, Any]],
@@ -1046,150 +893,6 @@ def health():
             status_code=503,
             detail="Database connection failed.",
         ) from error
-
-
-# ============================================================
-# CHAT MANAGEMENT
-# ============================================================
-
-@app.get("/chats")
-def get_chats():
-    """Return all persistent conversations."""
-
-    with get_connection() as connection:
-        rows = connection.execute(
-            """
-            SELECT
-                id,
-                title,
-                created_at,
-                updated_at
-            FROM conversations
-            ORDER BY updated_at DESC, id DESC
-            """
-        ).fetchall()
-
-    return [
-        {
-            "id": row[0],
-            "title": row[1],
-            "created_at": row[2],
-            "updated_at": row[3],
-        }
-        for row in rows
-    ]
-
-
-@app.post("/chats")
-def create_chat():
-    """Create a new persistent conversation."""
-
-    with get_connection() as connection:
-        row = connection.execute(
-            """
-            INSERT INTO conversations (title)
-            VALUES ('New conversation')
-            RETURNING id, title, created_at, updated_at
-            """
-        ).fetchone()
-
-    return {
-        "id": row[0],
-        "title": row[1],
-        "created_at": row[2],
-        "updated_at": row[3],
-    }
-
-
-@app.patch("/chats/{conversation_id}")
-def rename_chat(conversation_id: int, request: RenameChatRequest):
-    """Rename an existing conversation."""
-
-    title = request.title.strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="Chat title cannot be empty.")
-
-    with get_connection() as connection:
-        row = connection.execute(
-            """
-            UPDATE conversations
-            SET title = %s, updated_at = NOW()
-            WHERE id = %s
-            RETURNING id, title, created_at, updated_at
-            """,
-            (title, conversation_id),
-        ).fetchone()
-
-    if row is None:
-        raise HTTPException(status_code=404, detail="Chat not found.")
-
-    return {
-        "id": row[0],
-        "title": row[1],
-        "created_at": row[2],
-        "updated_at": row[3],
-    }
-
-
-@app.delete("/chats/{conversation_id}")
-def delete_chat(conversation_id: int):
-    """Delete a conversation and its related messages."""
-
-    with get_connection() as connection:
-        row = connection.execute(
-            """
-            DELETE FROM conversations
-            WHERE id = %s
-            RETURNING id
-            """,
-            (conversation_id,),
-        ).fetchone()
-
-    if row is None:
-        raise HTTPException(status_code=404, detail="Chat not found.")
-
-    return {
-        "status": "deleted",
-        "conversation_id": conversation_id,
-    }
-
-
-# ============================================================
-# MESSAGE HISTORY
-# ============================================================
-
-@app.get("/chats/{conversation_id}/messages")
-def get_messages(conversation_id: int):
-    """Load all messages from a saved conversation."""
-
-    with get_connection() as connection:
-        chat = connection.execute(
-            "SELECT id FROM conversations WHERE id = %s",
-            (conversation_id,),
-        ).fetchone()
-
-        if chat is None:
-            raise HTTPException(status_code=404, detail="Chat not found.")
-
-        rows = connection.execute(
-            """
-            SELECT id, role, content, created_at
-            FROM messages
-            WHERE conversation_id = %s
-            ORDER BY id ASC
-            """,
-            (conversation_id,),
-        ).fetchall()
-
-    return [
-        {
-            "id": row[0],
-            "role": row[1],
-            "content": row[2],
-            "created_at": row[3],
-        }
-        for row in rows
-    ]
 
 
 # ============================================================

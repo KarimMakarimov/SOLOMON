@@ -175,6 +175,7 @@
 
 ### TD-17 — Monolithic `api.py` (1137 lines) and `main.dart` (2275 lines) (S2)
 - **Fix:** backend split into `app/` (routers), `agent/`, `tools/`, `llm/`, `storage/`; frontend split into `api/`, `models/`, `screens/`, `widgets/`. Done incrementally, never as a big-bang rewrite.
+- **First increment (2026-12-18, 5.11):** `backend/app/schemas.py`, `app/sse.py`, `app/routes/chats.py`, `app/routes/files.py`; `api.py` is now 1 074 lines (was 1 371), with the same 22 OpenAPI operations (`tests/integration/test_app_routes.py`). **Next:** the remaining routes read module globals of `api` that the tests replace (`client`, `SETTINGS`, `CONTEXT_STORE`, `save_exchange`); moving them needs a small runtime object that both the routes and the tests use. `main.dart` (≈2 580 lines) is untouched.
 
 ### TD-18 — Obsolete scripts and backup files (S3)
 - **Verified:** tracked: `backend/main.py` (legacy CLI), `backend/install_excel_tools.py` (one-shot patcher, would now exit), `backend/test_chart.py`. Untracked/ignored: 9 `api.py.*` backups, 4 `main.dart.*` backups, `main.py.save`, root-level `llama-*.log`, `test-result.txt`, `logs/*.pid`.
