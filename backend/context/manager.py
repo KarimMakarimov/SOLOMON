@@ -53,6 +53,7 @@ from orchestrator.plan import progress as plan_progress
 from orchestrator.plan import completion_note as plan_completion_note
 from orchestrator.plan import normalize as normalize_plan
 from orchestrator.router import Routing, route
+from orchestrator.tool_router import ToolRouter
 
 from .store import ContextStore, PlanRecord, TaskRecord
 from .tokens import TokenCounter
@@ -129,6 +130,7 @@ class ContextManager:
         planner: Any = None,
         agents: Any = None,
         denied_tools: frozenset[str] = frozenset(),
+        tool_router: ToolRouter | None = None,
     ) -> None:
         self.store = store
         self.counter = counter
@@ -142,6 +144,8 @@ class ContextManager:
         self.temporary = temporary
         self.agents = agents
         self.denied_tools = frozenset(denied_tools)
+        # Roadmap 5.4: tool selection and dispatch; built from the agents' tool registry when not given.
+        self.tool_router = tool_router or (ToolRouter(agents.tool_specs()) if agents is not None else None)
         self.planner = planner
         self.composer = ContextComposer(counter, keep_tool_rounds=settings.context_keep_tool_rounds,
                                         elide_tool_tokens=settings.context_elide_tool_tokens)
@@ -306,6 +310,11 @@ class TaskContext:
                               max_tool_calls=self.max_tool_calls)
         planner_ms = sum(attempt.ms for attempt in result.attempts)
         accepted = result.accepted
+        tool_selection: list[dict[str, Any]] = []
+        if result.plan is not None and self.manager.tool_router is not None:
+            # 5.4: each step on the preferred mechanism for its capability, before the plan is stored.
+            result.plan, tool_selection = self.manager.tool_router.refine(result.plan,
+                                                                          denied=self.manager.denied_tools)
         plan_id = None
         try:
             for version, attempt in enumerate(result.attempts, start=1):
@@ -325,6 +334,8 @@ class TaskContext:
                 if is_accepted:
                     record.derived = derive(result.plan, tools=planner.tools, asks=planner.asks,
                                             max_rounds=self.max_rounds, max_tool_calls=self.max_tool_calls)
+                    if tool_selection:
+                        record.derived["tool_selection"] = tool_selection
                     plan_id = record.id
                     self.plan_record = record
                 self.store.insert_plan(record)
@@ -382,8 +393,13 @@ class TaskContext:
 
         routing = self.routing
         name = tool_call.get("function", {}).get("name") if isinstance(tool_call, dict) else None
+        router = self.manager.tool_router
+        if router is not None:
+            allowed = router.check_call(name, routing.tools if routing is not None else None).allowed
+        else:  # no registry: only the routing (if any) restricts
+            allowed = routing is None or name in routing.tools or self.manager.lookup(str(name)) is None
         # Unknown names go on to the executor, which answers UNKNOWN_TOOL as before.
-        if routing is not None and name not in routing.tools and self.manager.lookup(str(name)) is not None:
+        if not allowed:
             logger.warning("Task %s: refused %s, not given to agents %s", self.task_id, name,
                            routing.selected_agent)
             audit.record("tool_call_not_routed", task_id=self.task_id, call_id=str(call_id or ""), tool=name,

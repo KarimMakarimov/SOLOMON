@@ -33,6 +33,34 @@ class RiskLevel(str, Enum):
     HIGH = "high"
 
 
+class Mechanism(str, Enum):
+    """How a tool acts on the world (roadmap 5.4), in the master prompt's order of preference.
+
+    NATIVE          - SOLOMON's own in-process code or a file-format library
+                      (the "existing registered tool" of the order).
+    APPLICATION_API - an application's official API (HTTP, D-Bus, COM, …).
+    SDK             - an application's official SDK.
+    SCRIPTING       - an application's scripting interface (macros, UNO, AppleScript).
+    CLI             - a command-line program started as a separate process.
+    BROWSER         - a web page through its DOM or accessibility tree.
+    GUI             - mouse and keyboard automation of a desktop application.
+    """
+
+    NATIVE = "native"
+    APPLICATION_API = "application_api"
+    SDK = "sdk"
+    SCRIPTING = "scripting"
+    CLI = "cli"
+    BROWSER = "browser"
+    GUI = "gui"
+
+
+MECHANISM_ORDER: tuple[Mechanism, ...] = tuple(Mechanism)
+# Driving a browser or a desktop application can reach anything the user can:
+# such tools may never be classified as low risk.
+UI_MECHANISMS = frozenset({Mechanism.BROWSER, Mechanism.GUI})
+
+
 class ToolErrorCode(str, Enum):
     UNKNOWN_TOOL = "UNKNOWN_TOOL"
     INVALID_REQUEST = "INVALID_REQUEST"
@@ -68,6 +96,9 @@ class ToolSpec:
     ``produces`` names result fields that later calls can use as arguments
     (``create_excel_workbook`` produces ``workbook_id``); the plan validator
     refuses a step that needs an id nothing provides.
+    ``mechanism`` (roadmap 5.4) is how the tool acts; the Tool Router prefers
+    the earliest mechanism in :data:`MECHANISM_ORDER` among tools that do the
+    same work.
     """
 
     name: str
@@ -80,6 +111,7 @@ class ToolSpec:
     idempotent: bool = False
     capability: str = "general"
     produces: frozenset[str] = field(default_factory=frozenset)
+    mechanism: Mechanism = Mechanism.NATIVE
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not TOOL_NAME_PATTERN.fullmatch(self.name):
@@ -98,6 +130,10 @@ class ToolSpec:
             raise ValueError(f"Tool {self.name!r} idempotent must be a bool.")
         if not isinstance(self.capability, str) or not CAPABILITY_PATTERN.fullmatch(self.capability):
             raise ValueError(f"Tool {self.name!r} capability must match {CAPABILITY_PATTERN.pattern}.")
+        if not isinstance(self.mechanism, Mechanism):
+            raise ValueError(f"Tool {self.name!r} must declare a Mechanism.")
+        if self.mechanism in UI_MECHANISMS and self.risk_level is RiskLevel.LOW:
+            raise ValueError(f"Tool {self.name!r} uses {self.mechanism.value} automation and cannot be low risk.")
         # Normalise permissions so callers may pass any iterable of strings.
         object.__setattr__(self, "permissions", frozenset(self.permissions))
         object.__setattr__(self, "produces", frozenset(self.produces))

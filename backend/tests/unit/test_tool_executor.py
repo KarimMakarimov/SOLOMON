@@ -204,6 +204,7 @@ def test_audit_record_contains_metadata_and_redacted_values(audit_records):
         "tool": "echo",
         "registered": True,
         "risk_level": "low",
+        "mechanism": "native",
         "permissions": ["test.permission"],
         "policy": "allow",
         "policy_rule": "risk:low",
@@ -283,3 +284,21 @@ class TestApiExecuteToolCall:
         })
         record = audit_records.events("tool_call")[0]
         assert record["call_id"] == "model-call-9"
+
+
+def test_every_call_is_validated_then_authorized_before_its_handler_runs():
+    """Roadmap 5.4: schema validation and security authorization come first, in that order."""
+
+    calls = []
+    denied = PermissionManager(PermissionPolicy(deny_permissions=frozenset({"test.permission"})))
+    executor = ToolExecutor(ToolRegistry([_spec(handler=lambda arguments: calls.append(arguments) or {})]),
+                            permissions=denied)
+
+    invalid = executor.execute("echo", {"wrong": 1})
+    assert invalid.error.code == ToolErrorCode.INVALID_ARGUMENTS  # validation before the policy
+    valid_but_denied = executor.execute("echo", {"text": "x"})
+    assert valid_but_denied.error.code == ToolErrorCode.PERMISSION_DENIED
+    asks = ToolExecutor(ToolRegistry([_spec(handler=lambda arguments: calls.append(arguments) or {})]),
+                        permissions=PermissionManager(PermissionPolicy(ask_tools=frozenset({"echo"}))))
+    assert asks.execute("echo", {"text": "x"}).error.code == ToolErrorCode.APPROVAL_REQUIRED
+    assert calls == []

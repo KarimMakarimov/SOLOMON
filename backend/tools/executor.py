@@ -397,6 +397,7 @@ class ToolExecutor:
             "tool": outcome.tool,
             "registered": spec is not None,
             "risk_level": spec.risk_level.value if spec else None,
+            "mechanism": spec.mechanism.value if spec else None,
             "permissions": sorted(spec.permissions) if spec else [],
             "policy": policy.decision.value if policy else None,
             "policy_rule": policy.rule if policy else None,

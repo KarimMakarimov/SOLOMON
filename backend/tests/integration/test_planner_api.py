@@ -106,7 +106,7 @@ def test_task_representation_after_a_planned_run(monkeypatch, planner_on):
     assert view["required_tools"] == ["calculate_average"] and view["required_capabilities"] == ["calculation"]
     assert view["risk_level"] == "low" and view["selected_agent"] == "calculator"
     assert view["routing"]["outcome"] == "single" and view["steps"][0]["agent"] == "calculator"
-    assert view["tool_results"][0]["agent"] == "calculator"
+    assert view["tool_results"][0]["agent"] == "calculator" and view["tool_results"][0]["mechanism"] == "native"
     assert view["acceptance_criteria"] == ["the answer gives the average from the tool"]
     assert view["tool_results"][0]["result"]["result"]["average"] == 2
     assert view["budget"]["tool_calls_used"] == 1 and view["current_step"] is None

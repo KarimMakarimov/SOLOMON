@@ -7,7 +7,7 @@ this module only adds risk classification, permissions and time budgets.
 from __future__ import annotations
 
 from document_agent.excel.tools import EXCEL_TOOL_FUNCTIONS, EXCEL_TOOLS
-from tools.spec import RiskLevel, ToolSpec
+from tools.spec import Mechanism, RiskLevel, ToolSpec
 
 
 # Risk rationale:
@@ -27,6 +27,7 @@ _EXCEL_POLICY: dict[str, dict] = {
         "permissions": frozenset({"storage.generated.write"}),
         "capability": "spreadsheet.create",
         "produces": frozenset({"workbook_id"}),
+        "mechanism": Mechanism.NATIVE,  # openpyxl, in process
         "timeout_s": 60.0,
     },
     "read_excel_workbook": {
@@ -34,6 +35,7 @@ _EXCEL_POLICY: dict[str, dict] = {
         "risk_level": RiskLevel.LOW,
         "permissions": frozenset({"storage.generated.read"}),
         "capability": "spreadsheet.read",
+        "mechanism": Mechanism.NATIVE,  # openpyxl, in process
         "timeout_s": 30.0,
     },
     "validate_excel_workbook": {
@@ -45,6 +47,7 @@ _EXCEL_POLICY: dict[str, dict] = {
             "process.spawn.libreoffice",
         }),
         "capability": "spreadsheet.validate",
+        "mechanism": Mechanism.CLI,  # headless LibreOffice as a separate process
         "timeout_s": 180.0,
     },
 }

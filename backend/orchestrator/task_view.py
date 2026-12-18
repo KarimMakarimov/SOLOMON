@@ -29,8 +29,13 @@ def _result_preview(result: Any) -> Any:
     return safe if len(text) <= RESULT_PREVIEW_CHARS else truncate(text, RESULT_PREVIEW_CHARS)
 
 
-def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, max_tool_calls: int
-                        ) -> dict[str, Any] | None:
+def _mechanism(lookup: Any, tool: str) -> str | None:
+    spec = lookup(tool) if lookup is not None else None
+    return spec.mechanism.value if spec is not None else None
+
+
+def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, max_tool_calls: int,
+                        lookup: Any = None) -> dict[str, Any] | None:
     task = store.get_task(task_id)
     if task is None:
         return None
@@ -57,6 +62,7 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
         tool_results.append({
             "execution_id": execution.id, "round": execution.round, "tool": execution.tool,
             "agent": tool_agents.get(execution.tool),
+            "mechanism": _mechanism(lookup, execution.tool),
             "status": execution.status, "ok": execution.ok, "idempotent": execution.idempotent,
             "arguments_preview": execution.arguments_preview, "deduplicated_from": execution.deduplicated_from,
             "result": _result_preview(execution.result),
@@ -98,6 +104,7 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
         "required_tools": derived.get("required_tools", []),
         "risk_level": derived.get("risk_level"),
         "approval_expected_for": derived.get("approval_expected_for", []),
+        "tool_selection": derived.get("tool_selection", []),
         "budget": {"max_rounds": max_rounds, "max_tool_calls": max_tool_calls,
                    "rounds_used": task.rounds_used, "tool_calls_used": task.tool_calls_used,
                    "prompt_tokens_total": task.prompt_tokens_total},

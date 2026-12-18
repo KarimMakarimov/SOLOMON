@@ -247,3 +247,6 @@ class AgentRegistry:
 
     def tool_spec(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
+
+    def tool_specs(self) -> list[ToolSpec]:
+        return list(self._tools.values())

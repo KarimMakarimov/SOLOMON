@@ -892,7 +892,8 @@ def get_task(task_id: str):
         raise HTTPException(status_code=404, detail="Task not found")
     for store in (CONTEXT_STORE, TEMPORARY_CONTEXT_STORE):
         try:
-            found = task_representation(store, task_id, max_rounds=MAX_AGENT_ROUNDS, max_tool_calls=MAX_TOOL_CALLS)
+            found = task_representation(store, task_id, max_rounds=MAX_AGENT_ROUNDS, max_tool_calls=MAX_TOOL_CALLS,
+                                        lookup=TOOL_REGISTRY.get)
         except Exception:
             logger.exception("Could not read task %s", task_id)
             raise HTTPException(status_code=500, detail="The task could not be read")

@@ -138,3 +138,33 @@ def test_planner_off_routes_to_every_agents_tools(monkeypatch):
     stream()
 
     assert set(offered(fake.requests[0])) == {spec.name for spec in api.TOOL_REGISTRY.specs()}
+
+
+def test_a_planned_gui_tool_moves_to_the_native_tool_for_the_same_work(monkeypatch):
+    from tools import ToolRegistry
+    from tools.spec import Mechanism, RiskLevel, ToolSpec
+
+    gui = ToolSpec(name="excel_gui_create", description="Create a workbook by driving the Excel window.",
+                   input_schema={"type": "object", "properties": {}}, handler=lambda arguments: {},
+                   risk_level=RiskLevel.MEDIUM, capability="spreadsheet.create", mechanism=Mechanism.GUI)
+    tools = ToolRegistry([*api.TOOL_REGISTRY.specs(), gui])
+    spreadsheet = dataclasses.replace(BUILTIN_AGENTS[2], allowed_tools=(*BUILTIN_AGENTS[2].allowed_tools,
+                                                                        "excel_gui_create"),
+                                      risk_level=gui.risk_level,
+                                      permissions=dataclasses.replace(BUILTIN_AGENTS[2].permissions,
+                                                                      max_risk=gui.risk_level))
+    monkeypatch.setattr(api, "TOOL_REGISTRY", tools)
+    monkeypatch.setattr(api, "AGENT_REGISTRY", AgentRegistry([*BUILTIN_AGENTS[:2], spreadsheet], tools.specs()))
+    install(monkeypatch, reply(json.dumps(plan("excel_gui_create"))), reply("Planned."))
+    saved = []
+    monkeypatch.setattr(api, "save_exchange", lambda **values: saved.append(values))
+
+    events = stream(conversation_id=34, user_content=REQUEST)
+
+    assert next(e for e in events if e.get("type") == "plan")["steps"][0]["tool"] == "create_excel_workbook"
+    task = api.CONTEXT_STORE.latest_task(34, ("completed",))
+    view = api.get_task(task.id)
+    assert view["steps"][0]["tool"] == "create_excel_workbook"
+    assert view["tool_selection"] == [{"step": "s1", "planned": "excel_gui_create", "planned_mechanism": "gui",
+                                       "chosen": "create_excel_workbook", "mechanism": "native",
+                                       "reason": "same capability through a preferred mechanism"}]
