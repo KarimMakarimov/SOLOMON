@@ -11,7 +11,7 @@ in the middle of a stream, is raised as a typed ``LLMError``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator, Protocol
 
 from llm.errors import classify
@@ -204,13 +204,17 @@ class ChatModel:
         return self.gateway.reserve() if self.gateway is not None else _FreeSlot()
 
     def open_turn(self, messages: list[dict[str, Any]], reservation: Any = None,
-                  max_tokens: int | None = None) -> ModelTurn:
-        """Start a turn; it owns ``reservation`` (released on close or failure)."""
+                  max_tokens: int | None = None, tool_choice: str | None = None) -> ModelTurn:
+        """Start a turn; it owns ``reservation`` (released on close or failure).
+
+        ``tool_choice="none"`` asks for an answer without tool calls (5.8).
+        """
 
         reservation = reservation or _FreeSlot()
         turn_type = StreamingTurn if self.stream else BlockingTurn
+        settings = self.settings if tool_choice is None else replace(self.settings, tool_choice=tool_choice)
         try:
-            turn = turn_type(self.client, self.settings, messages, max_tokens)
+            turn = turn_type(self.client, settings, messages, max_tokens)
         except Exception as error:
             reservation.release()
             raise classify(error) from error

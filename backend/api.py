@@ -838,7 +838,8 @@ def _run_task_events(task, conversation_id: int | None, user_content: str | None
             final = task.finish("completed")
             logger.info("Agent streaming completed (%s)", final)
             yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready",
-                                  "task_id": task.task_id, "task_status": final})
+                                  "task_id": task.task_id, "task_status": final,
+                                  "completion": task.completion()})
             yield make_sse_event({"done": True})
     finally:
         events.close()

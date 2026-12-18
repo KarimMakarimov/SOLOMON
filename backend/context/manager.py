@@ -352,6 +352,10 @@ class ContextManager:
             return False
 
 
+NO_PROGRESS_NOTE = ("SOLOMON: the last tool calls made no progress. Do not call tools again. Answer now with "
+                    "what the tool results show, and say plainly what is not done.")
+
+
 def _recovery_sleep(seconds: float) -> None:
     time.sleep(seconds)  # module-level so the tests can make recovery waits instant
 
@@ -411,6 +415,12 @@ class TaskContext:
         self.routing: Routing | None = None
         self.state = task.status
         self.budget = BudgetTracker(BudgetLimits.from_settings(manager.settings, tool_calls=max_tool_calls))
+        # Execution loop (5.8): progress per tool round and the current plan step.
+        self.round_progress = False
+        self.stalled_rounds = 0
+        self.answer_now = False
+        self.current_step: str | None = None
+        self.steps_started: set[str] = set()
         self.turn_started = 0.0
         self.base_rounds = 0  # a resumed task (5.5) counts on from its earlier runs
         self.base_tool_calls = 0
@@ -703,6 +713,11 @@ class TaskContext:
         self._check_cancel()
         name = tool_call.get("function", {}).get("name") if isinstance(tool_call, dict) else None
         step = self._step_of(name)
+        if step is not None and step not in self.steps_started:
+            self.steps_started.add(step)
+            self._event("step_started", {"step": step, "tool": name, "round": round_number})
+        if step is not None:
+            self.current_step = step
         if self.state == states.WAITING_FOR_APPROVAL:
             self._transition(states.WAITING_FOR_TOOL, details={"call_id": call_id, "tool": name, "step": step,
                                                                "round": round_number})
@@ -725,6 +740,8 @@ class TaskContext:
             else None
         if error_code != ToolErrorCode.BUDGET_EXCEEDED.value:
             self.budget.record_tool(str(name), bool(ok), self.budget.clock() - started)
+        if ok and record is not None and record.deduplicated_from is None:
+            self.round_progress = True  # new successful work: a replayed or failed call is none
         self._transition(states.RUNNING, details={
             "call_id": call_id, "tool": name, "step": step, "execution_id": execution_id, "ok": ok,
             "error_code": error_code,
@@ -822,7 +839,34 @@ class TaskContext:
         return outcome, {"planned_steps_missing": missing, "validations": list(last_validation.values()),
                          "outcome": outcome}
 
+    def _check_progress(self, round_number: int) -> None:
+        """A tool round without new successful work is stalled; too many in a row end the tool use (5.8)."""
+
+        if self.round_progress:
+            self.stalled_rounds = 0
+        else:
+            self.stalled_rounds += 1
+            limit = getattr(self.manager.settings, "task_max_stalled_rounds", 3)
+            if self.stalled_rounds >= limit and not self.answer_now:
+                self.answer_now = True
+                self.sections.progress = f"{self.sections.progress}\n\n{NO_PROGRESS_NOTE}".strip()
+                self._event("no_progress", {"round": round_number, "stalled_rounds": self.stalled_rounds,
+                                            "limit": limit})
+                logger.warning("Task %s: %s tool rounds without progress; asking for the answer",
+                               self.task_id, self.stalled_rounds)
+        self.round_progress = False
+
+    def completion(self) -> dict[str, Any]:
+        """What the run achieved, for the client's final status (5.8)."""
+
+        steps_total = sum(1 for step in self.plan.steps if step.tool) if self.plan is not None else 0
+        done = len(self.steps_done)
+        return {"steps_completed": min(done, steps_total), "steps_total": steps_total,
+                "current_step": self.current_step, "tool_calls": self.tool_calls_used,
+                "model_calls": self.budget.usage.llm_calls, "stopped_without_progress": self.answer_now}
+
     def round_finished(self, messages, round_number, tool_calls_used) -> list[AgentEvent]:
+        self._check_progress(round_number)
         self.rounds_used = max(self.rounds_used, self.base_rounds + round_number)
         self.tool_calls_used = self.base_tool_calls + tool_calls_used
         self._write(lambda: self.store.update_task(

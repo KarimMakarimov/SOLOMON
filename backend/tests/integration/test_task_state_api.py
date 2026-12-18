@@ -74,14 +74,15 @@ def test_a_planned_run_leaves_a_full_auditable_history(monkeypatch):
     assert next(e for e in events if e.get("type") == "plan")["task_id"] == task_id  # known early, to cancel
     assert history(task_id) == [
         ("created", None, "created"), ("state", "created", "planning"), ("state", "planning", "ready"),
-        ("routed", None, None), ("state", "ready", "running"), ("state", "running", "waiting_for_tool"),
+        ("routed", None, None), ("state", "ready", "running"), ("step_started", None, None),
+        ("state", "running", "waiting_for_tool"),
         ("state", "waiting_for_tool", "running"), ("step_completed", None, None),
         ("state", "running", "verifying"), ("verification", None, None), ("state", "verifying", "completed")]
     events_by_kind = {e.kind: e for e in api.CONTEXT_STORE.task_events(task_id)}
     assert events_by_kind["step_completed"].details == {"step": "s1", "tool": "calculate_average", "calls": 1}
     assert events_by_kind["verification"].details["outcome"] == "completed"
     view = api.get_task(task_id)
-    assert view["events_total"] == 11 and view["events"][-1]["to"] == "completed"
+    assert view["events_total"] == 12 and view["events"][-1]["to"] == "completed"
     finished = [e for e in view["events"] if e["to"] == "running" and e["from"] == "waiting_for_tool"][0]
     assert finished["details"]["ok"] is True and finished["details"]["step"] == "s1"
 

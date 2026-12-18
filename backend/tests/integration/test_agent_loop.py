@@ -99,12 +99,22 @@ def stream(history=HISTORY, **kwargs) -> list[dict]:
     return without_task_ids(parse_sse(list(api.stream_model_response(history=history, **kwargs))))
 
 
+@pytest.fixture
+def no_stall_limit(monkeypatch):
+    """Round-limit tests repeat calls past the tool-call limit; the stall stop (5.8) is tested elsewhere."""
+
+    import dataclasses
+
+    monkeypatch.setattr(api, "SETTINGS", dataclasses.replace(api.SETTINGS, task_max_stalled_rounds=25))
+
+
 def without_task_ids(events: list[dict]) -> list[dict]:
     """The complete event carries the task id and final state (5.5); checked in test_task_state_api."""
 
     for event in events:
         if event.get("status") == "complete":
             assert event.pop("task_id") and event.pop("task_status") in ("completed", "partially_completed")
+            assert set(event.pop("completion")) >= {"steps_completed", "steps_total", "tool_calls"}
     return events
 
 
@@ -505,6 +515,7 @@ def limit_payload() -> str:
     return '{"ok": false, "error": "' + TOOL_LIMIT_ERROR + '"}'
 
 
+@pytest.mark.usefixtures("no_stall_limit")
 def test_stream_round_limit(install, saved, tool_calls):
     fake = install(*endless_tool_script(26))
 
@@ -530,6 +541,7 @@ def test_stream_round_limit(install, saved, tool_calls):
     fake.assert_finished()
 
 
+@pytest.mark.usefixtures("no_stall_limit")
 def test_blocking_round_limit(install, saved, tool_calls):
     fake = install(*endless_tool_script(26))
 
@@ -883,6 +895,7 @@ def chatty_endless_script():
 CHATTY_LIMIT_TEXT = "Step. " * 25 + ROUND_LIMIT_TEXT
 
 
+@pytest.mark.usefixtures("no_stall_limit")
 def test_stream_round_limit_keeps_earlier_text(install, saved, tool_calls):
     install(*chatty_endless_script())
 
@@ -894,6 +907,7 @@ def test_stream_round_limit_keeps_earlier_text(install, saved, tool_calls):
     assert saved[0]["assistant_content"] == CHATTY_LIMIT_TEXT
 
 
+@pytest.mark.usefixtures("no_stall_limit")
 def test_blocking_round_limit_keeps_earlier_text(install, saved, tool_calls):
     install(*chatty_endless_script())
 

@@ -62,6 +62,10 @@ from .model import ChatModel, ModelTurn
 
 logger = logging.getLogger("solomon.agent")
 
+NO_PROGRESS_REPLY = (
+    "I stopped: my last steps made no progress on this request. "
+    "The results so far are above; please check the request or try a smaller step."
+)
 ROUND_LIMIT_REPLY = (
     "I've reached the maximum number of tool-use rounds "
     "for this request. Please split the task into smaller steps."
@@ -139,7 +143,9 @@ def run_agent(
     try:
         for round_index in range(max_rounds + 1):
             round_number = round_index + 1
-            answer_round = round_index >= max_rounds
+            # The execution loop (5.8) stops asking for tool calls once rounds stop making progress.
+            stalled = bool(context) and bool(getattr(context, "answer_now", False))
+            answer_round = round_index >= max_rounds or stalled
 
             yield RoundStarted(round_number)
             logger.info("Starting agent round %s", round_number)
@@ -155,10 +161,12 @@ def run_agent(
                     if not reservation.ready:
                         yield ModelWaiting(round_number)
                         reservation.wait()
-                    if max_tokens is None:
-                        turn = model.open_turn(prompt, reservation)
-                    else:
-                        turn = model.open_turn(prompt, reservation, max_tokens=max_tokens)
+                    options: dict[str, Any] = {}
+                    if max_tokens is not None:
+                        options["max_tokens"] = max_tokens
+                    if stalled:
+                        options["tool_choice"] = "none"
+                    turn = model.open_turn(prompt, reservation, **options)
                     reservation = None  # the turn owns it now
 
                     for piece in turn:
@@ -211,8 +219,9 @@ def run_agent(
                     max_rounds,
                     len(tool_calls),
                 )
-                answer_parts.append(ROUND_LIMIT_REPLY)
-                yield TextDelta(ROUND_LIMIT_REPLY, round_number)
+                reply = NO_PROGRESS_REPLY if stalled else ROUND_LIMIT_REPLY
+                answer_parts.append(reply)
+                yield TextDelta(reply, round_number)
                 yield AgentFinished("".join(answer_parts), hit_round_limit=True)
                 return
 
