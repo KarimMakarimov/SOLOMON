@@ -179,6 +179,11 @@ class FakeChatClient:
 
         assert self.remaining == 0, f"{self.remaining} scripted turn(s) not used"
 
+    def with_options(self, **options: Any) -> "FakeChatClient":
+        """Like ``OpenAI.with_options`` (used by the planner and summarizer): same client."""
+
+        return self
+
     # -- create() ---------------------------------------------------------
 
     def _create(

@@ -27,7 +27,7 @@ from context import (
     render_state,
     validate_checkpoint,
 )
-from context.checkpoint import body_digest, to_record
+from context.checkpoint import body_digest, short_ref, to_record
 from context.ledger import DEDUPLICATED_NOTE, OUTCOME_UNKNOWN, ExecutionLedger, LedgerError
 from context.store import ExecutionRecord
 from context.summarizer import sanitize
@@ -221,9 +221,9 @@ def test_old_results_are_elided_but_stay_paired():
     assert count == 4  # two old results and two old argument blobs
     for index in (0, 2):
         assert json.loads(elided[index]["tool_calls"][0]["function"]["arguments"])["_elided"].endswith(
-            f"exec:exec-{index // 2}")
+            f"exec:{short_ref(f'exec-{index // 2}')}")
         result = json.loads(elided[index + 1]["content"])
-        assert result["ok"] is True and result["result_ref"] == f"exec:exec-{index // 2}"
+        assert result["ok"] is True and result["result_ref"] == f"exec:{short_ref(f'exec-{index // 2}')}"
         assert elided[index + 1]["tool_call_id"] == f"c{index // 2}"
     assert elided[4:] == transcript[4:]  # the newest two rounds are whole
 
@@ -401,7 +401,7 @@ def test_checkpoint_schema_is_strict_and_versioned():
     store, task, checkpoint = checkpoint_fixture()
     body = checkpoint.model_dump(mode="json")
     with pytest.raises(CheckpointInvalid, match="unsupported checkpoint version"):
-        validate_checkpoint({**body, "checkpoint_version": 2}, store, task_id=task.id, resolve=no_artifacts)
+        validate_checkpoint({**body, "checkpoint_version": 3}, store, task_id=task.id, resolve=no_artifacts)
     with pytest.raises(CheckpointInvalid, match="schema"):
         validate_checkpoint({**body, "hidden_reasoning": "x"}, store, task_id=task.id, resolve=no_artifacts)
 
@@ -787,3 +787,19 @@ def test_state_lines_show_which_call_gave_which_result():
         resolve=no_artifacts,
     )
     assert 'calculate_average({"values":[90,80]}) [done]' in render_state(checkpoint)
+
+
+def test_broken_call_arguments_are_replaced_before_counting():
+    composer = ContextComposer(FakeTokenCounter(), keep_tool_rounds=2, elide_tool_tokens=300)
+    broken = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "create_thing", "arguments": '{"name": "unterminated'}},
+        {"id": "c2", "type": "function", "function": {"name": "create_thing", "arguments": '{"name": "ok"}'}},
+    ]}
+    sections = Sections(system=SYSTEM, tools=[], request="r", transcript=[broken])
+
+    transcript, _ = composer.elide(sections)
+
+    first, second = transcript[0]["tool_calls"]
+    assert json.loads(first["function"]["arguments"]) == {"_invalid_arguments": '{"name": "unterminated'}
+    assert second["function"]["arguments"] == '{"name": "ok"}'
+    assert broken["tool_calls"][0]["function"]["arguments"] == '{"name": "unterminated'  # input untouched

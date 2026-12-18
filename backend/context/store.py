@@ -1,7 +1,8 @@
 """Storage of tasks, the execution ledger, checkpoints and context sessions.
 
 ``PostgresContextStore`` is authoritative for saved conversations (owner
-decision D3: PostgreSQL only, tables from ``migrations/0002_context_manager.sql``).
+decision D3: PostgreSQL only, tables from ``migrations/0002_context_manager.sql``
+and ``0003_task_plans.sql``).
 ``InMemoryContextStore`` has the same behaviour for temporary chats, which
 promise that nothing reaches the database, and for tests.
 
@@ -41,6 +42,9 @@ class TaskRecord:
     error_code: str | None = None
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
+    plan_mode: str | None = None  # direct | plan | clarify | unplanned (5.2)
+    active_plan_id: str | None = None
+    planning_outcome: str | None = None  # why there is no plan, or how it was made
 
 
 @dataclass
@@ -79,6 +83,24 @@ class CheckpointRecord:
     created_at: datetime = field(default_factory=utcnow)
 
 
+@dataclass
+class PlanRecord:
+    id: str
+    task_id: str
+    version: int
+    mode: str  # direct | plan | clarify
+    source: str  # model | repaired
+    status: str  # active | rejected | superseded
+    body: dict[str, Any]
+    body_sha256: str
+    derived: dict[str, Any] = field(default_factory=dict)
+    validation_errors: list[str] = field(default_factory=list)
+    planner_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    created_at: datetime = field(default_factory=utcnow)
+
+
 class ContextStore(Protocol):
     def create_task(self, task: TaskRecord) -> None: ...
     def get_task(self, task_id: str) -> TaskRecord | None: ...
@@ -101,6 +123,10 @@ class ContextStore(Protocol):
     def close_session(self, session_id: str, status: str, prompt_tokens: int | None = None) -> None: ...
     def sessions(self, task_id: str) -> list[dict[str, Any]]: ...
 
+    def insert_plan(self, record: PlanRecord) -> None: ...
+    def get_plan(self, plan_id: str) -> PlanRecord | None: ...
+    def plans(self, task_id: str) -> list[PlanRecord]: ...
+
     def interrupt_unfinished(self) -> list[str]: ...
 
 
@@ -115,6 +141,7 @@ class InMemoryContextStore:
         self._executions: dict[str, ExecutionRecord] = {}
         self._checkpoints: dict[str, CheckpointRecord] = {}
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._plans: dict[str, PlanRecord] = {}
         self.fail_next: dict[str, Exception] = {}  # tests: method name -> error raised once
 
     def _maybe_fail(self, name: str) -> None:
@@ -235,12 +262,32 @@ class InMemoryContextStore:
             rows = [dict(r) for r in self._sessions.values() if r["task_id"] == task_id]
         return sorted(rows, key=lambda r: r["started_at"])
 
+    # plans
+    def insert_plan(self, record):
+        with self._lock:
+            self._maybe_fail("insert_plan")
+            if record.task_id not in self._tasks:
+                raise ValueError(f"task {record.task_id} does not exist")
+            if any(p.task_id == record.task_id and p.version == record.version for p in self._plans.values()):
+                raise ValueError(f"plan version {record.version} exists for task {record.task_id}")
+            self._plans[record.id] = copy.deepcopy(record)
+
+    def get_plan(self, plan_id):
+        with self._lock:
+            record = self._plans.get(plan_id)
+            return copy.deepcopy(record) if record else None
+
+    def plans(self, task_id):
+        with self._lock:
+            found = [p for p in self._plans.values() if p.task_id == task_id]
+        return copy.deepcopy(sorted(found, key=lambda p: p.version))
+
     def forget_task(self, task_id):
         """Drop a finished temporary task from memory (temporary chats keep nothing)."""
 
         with self._lock:
             self._tasks.pop(task_id, None)
-            for table in (self._executions, self._checkpoints):
+            for table in (self._executions, self._checkpoints, self._plans):
                 for key in [key for key, record in table.items() if record.task_id == task_id]:
                     del table[key]
             for key in [key for key, row in self._sessions.items() if row["task_id"] == task_id]:
@@ -264,7 +311,10 @@ class InMemoryContextStore:
 # =================================================================== postgres
 
 _TASK_COLUMNS = ("id, conversation_id, goal, status, active_checkpoint_id, rounds_used, tool_calls_used, "
-                 "prompt_tokens_total, completion_tokens_total, error_code, created_at, updated_at")
+                 "prompt_tokens_total, completion_tokens_total, error_code, created_at, updated_at, "
+                 "plan_mode, active_plan_id, planning_outcome")
+_PLAN_COLUMNS = ("id, task_id, version, mode, source, status, body, body_sha256, derived, validation_errors, "
+                 "planner_ms, prompt_tokens, completion_tokens, created_at")
 _EXECUTION_COLUMNS = ("id, task_id, call_id, round, tool, arguments_sha256, arguments_preview, idempotent, "
                       "status, ok, result, result_sha256, result_truncated, approval_id, deduplicated_from, "
                       "started_at, finished_at")
@@ -281,7 +331,14 @@ def _str(value: Any) -> str | None:
 
 
 def _task(row) -> TaskRecord:
-    return TaskRecord(str(row[0]), row[1], row[2], row[3], _str(row[4]), *row[5:12])
+    return TaskRecord(str(row[0]), row[1], row[2], row[3], _str(row[4]), *row[5:12], row[12], _str(row[13]),
+                      row[14])
+
+
+def _plan(row) -> PlanRecord:
+    values = list(row)
+    values[0], values[1] = str(values[0]), str(values[1])
+    return PlanRecord(*values)
 
 
 def _execution(row) -> ExecutionRecord:
@@ -309,10 +366,12 @@ class PostgresContextStore:
     def create_task(self, task):
         with self._connect() as connection:
             connection.execute(
-                f"INSERT INTO tasks ({_TASK_COLUMNS}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                f"INSERT INTO tasks ({_TASK_COLUMNS}) VALUES "
+                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (task.id, task.conversation_id, task.goal, task.status, task.active_checkpoint_id,
                  task.rounds_used, task.tool_calls_used, task.prompt_tokens_total,
-                 task.completion_tokens_total, task.error_code, task.created_at, task.updated_at),
+                 task.completion_tokens_total, task.error_code, task.created_at, task.updated_at,
+                 task.plan_mode, task.active_plan_id, task.planning_outcome),
             )
 
     def get_task(self, task_id):
@@ -379,6 +438,29 @@ class PostgresContextStore:
         return _execution(row) if row else None
 
     # checkpoints
+    # plans
+    def insert_plan(self, record):
+        with self._connect() as connection:
+            connection.execute(
+                f"INSERT INTO task_plans ({_PLAN_COLUMNS}) VALUES "
+                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (record.id, record.task_id, record.version, record.mode, record.source, record.status,
+                 Jsonb(record.body), record.body_sha256, Jsonb(record.derived), Jsonb(record.validation_errors),
+                 record.planner_ms, record.prompt_tokens, record.completion_tokens, record.created_at),
+            )
+
+    def get_plan(self, plan_id):
+        with self._connect() as connection:
+            row = connection.execute(f"SELECT {_PLAN_COLUMNS} FROM task_plans WHERE id = %s", (plan_id,)).fetchone()
+        return _plan(row) if row else None
+
+    def plans(self, task_id):
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT {_PLAN_COLUMNS} FROM task_plans WHERE task_id = %s ORDER BY version", (task_id,),
+            ).fetchall()
+        return [_plan(row) for row in rows]
+
     def insert_checkpoint(self, record):
         with self._connect() as connection:
             connection.execute(

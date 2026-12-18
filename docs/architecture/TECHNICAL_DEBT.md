@@ -44,6 +44,7 @@
 | TD-27 | Card-number redaction matches hyphen-joined digit groups of UUIDs | S3 | Security / Observability | 5 |
 | TD-28 | Qwen3.5-4B sometimes answers without calling the requested tools | S2 | Agent / Model | 5.9, 5.10 |
 | TD-29 | Fixed prompt floor (system + all tool schemas) is large for small context limits | S3 | Agent / LLM | 5.4 |
+| TD-30 | Planning adds 2–18 s per request (long plans of the 4B model) | S3 | Agent / UX | 5.6, 5.10 |
 
 ---
 
@@ -242,10 +243,16 @@
 ### TD-28 — Qwen3.5-4B sometimes answers without calling the requested tools (S2)
 - **Verified (2026-12-18, 5.1 live runs, temperature 0.7, thinking off):** in 2 of 14 runs of the e2e request the model computed eight or twelve averages itself on the first turn (two values wrong) instead of calling `calculate_average`; once it built a workbook from invented rows. In none of these cases was a context handoff involved. The assessment had already scored the 4B model lower on tool discipline than GPT-OSS-20B and Qwen3.5-9B.
 - **Fix:** step verification against tool evidence (5.9), sampling profile by evaluation (5.10, TD-16); re-assess Qwen3.5-4B Q8_0 or a VRAM-fitting Qwen3.5-9B quant (needs a download approval).
+- **After 5.2 (planner on, 6 runs):** every run made all requested `calculate_average` calls (before: one run made none), 4/6 fully right (before 3/6). Remaining: the model still writes wrong workbook rows from correct tool results (1/6), creates a workbook twice, and plans a vague request ("make a report") instead of asking (3/3 in the planner evaluation). Answers that skip a planned step now get a deterministic note.
 
 ### TD-29 — Fixed prompt floor is large for small context limits (S3)
 - **Verified (2026-12-18):** with Qwen3.5 the six tool schemas cost 1 392 tokens; with the system prompt, the request and the task state the context after a handoff is ≈ 3 000 tokens. With `SOLOMON_CONTEXT_LIMIT_TOKENS=6000` (usable 3 696) a large `create_excel_workbook` call can no longer fit and the task stops with `CONTEXT_OVERFLOW` (correct, but early). The default (32 768) leaves ample room.
 - **Fix:** send only the tools a step needs (tool router, 5.4).
+- **5.2:** the plan note adds about 300 tokens; to keep a 6 000-token limit workable the post-handoff state was trimmed (no duplicate "not called yet" lines, 80-character argument summaries, 8-digit execution references). One of six planned runs at that limit still ended with `CONTEXT_OVERFLOW`.
+
+### TD-30 — Planning adds 2–18 s per request (S3)
+- **Verified (2026-12-18, `docs/benchmarks/2026-12-18-planner-evaluation.md`):** the planning call takes 1.5–4 s for short requests and 8–18 s for the 8-set report (400–950 output tokens at ~54 tokens/s); it holds the model slot, so it adds to every request.
+- **Fix options:** skip planning for requests that a cheap rule shows need no tools (measure first), a shorter plan format, or plan only after the first model turn asks for tools; reconsider with the sampling profile work (5.10). `SOLOMON_PLANNER=off` restores the old behaviour.
 
 ---
 

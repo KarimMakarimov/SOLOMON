@@ -29,6 +29,7 @@ from typing import Any
 from llm.errors import ErrorCode, LLMError
 
 from .budget import ContextBudget
+from .checkpoint import short_ref
 from .tokens import TokenCounter
 
 logger = logging.getLogger("solomon.context")
@@ -69,6 +70,7 @@ class Sections:
     transcript: list[dict[str, Any]] = field(default_factory=list)
     refs: dict[str, str] = field(default_factory=dict)  # call_id -> execution id
     progress: str = ""  # after a handoff: a note that the request is under way
+    plan: str = ""  # 5.2: the validated plan, as a note after the request
 
 
 @dataclass
@@ -122,10 +124,38 @@ def _elided(content: str, ref: str | None) -> str:
     ok = payload.get("ok") if isinstance(payload, dict) else None
     return json.dumps({
         "ok": ok,
-        "result_ref": f"exec:{ref}" if ref else None,
+        "result_ref": f"exec:{short_ref(ref)}" if ref else None,
         "elided": "Full result kept in SOLOMON's execution record; shortened here to save context.",
         "summary": content[:ELIDED_SUMMARY_CHARS],
     }, ensure_ascii=False)
+
+
+INVALID_ARGUMENTS_PREVIEW = 200
+
+
+def _valid_arguments(message: dict[str, Any]) -> dict[str, Any]:
+    """Tool-call arguments that are not a JSON object are replaced by a small valid stand-in.
+
+    A model cut off mid-call leaves broken JSON in the transcript; llama-server
+    then cannot render the next request (``/apply-template`` and the chat
+    endpoint answer 500 — seen in the 5.2 live run) and the task would fail.
+    The tool already refused the call (INVALID_ARGUMENTS) and its result says so.
+    """
+
+    calls, changed = [], False
+    for tool_call in message["tool_calls"]:
+        arguments = tool_call.get("function", {}).get("arguments")
+        try:
+            valid = isinstance(json.loads(arguments), dict) if isinstance(arguments, str) else False
+        except ValueError:
+            valid = False
+        if not valid:
+            text = arguments if isinstance(arguments, str) else str(arguments)
+            arguments = json.dumps({"_invalid_arguments": text[:INVALID_ARGUMENTS_PREVIEW]}, ensure_ascii=False)
+            tool_call = {**tool_call, "function": {**tool_call.get("function", {}), "arguments": arguments}}
+            changed = True
+        calls.append(tool_call)
+    return {**message, "tool_calls": calls} if changed else message
 
 
 class ContextComposer:
@@ -144,6 +174,8 @@ class ContextComposer:
         old = {index for group in (rounds[:-keep] if keep else rounds) for index in group}
         result, count = [], 0
         for index, message in enumerate(sections.transcript):
+            if message.get("tool_calls"):
+                message = _valid_arguments(message)
             if index in old and message.get("role") == "tool":
                 if self.counter.count_text(message.get("content") or "") > self.elide_tool_tokens:
                     message = {**message, "content": _elided(message.get("content") or "",
@@ -156,7 +188,7 @@ class ContextComposer:
                     if self.counter.count_text(arguments) > self.elide_tool_tokens:
                         ref = sections.refs.get(tool_call.get("id", ""))
                         arguments = json.dumps({"_elided": "arguments shortened to save context; recorded as "
-                                                           f"exec:{ref}" if ref else "arguments shortened"})
+                                                           f"exec:{short_ref(ref)}" if ref else "arguments shortened"})
                         tool_call = {**tool_call, "function": {**tool_call["function"], "arguments": arguments}}
                         count += 1
                     calls.append(tool_call)
@@ -172,6 +204,8 @@ class ContextComposer:
 
     def _assemble(self, sections: Sections, transcript, history, documents) -> list[dict[str, Any]]:
         content = with_documents(sections.request, documents)
+        if sections.plan:
+            content = f"{content}\n\n{sections.plan}"
         if sections.progress:
             content = f"{content}\n\n{sections.progress}"
         return [self._system(sections), *history, {"role": "user", "content": content}, *transcript]

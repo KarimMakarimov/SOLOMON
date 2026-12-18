@@ -25,12 +25,15 @@ _EXCEL_POLICY: dict[str, dict] = {
         "idempotent": False,  # every call creates a new workbook
         "risk_level": RiskLevel.LOW,
         "permissions": frozenset({"storage.generated.write"}),
+        "capability": "spreadsheet.create",
+        "produces": frozenset({"workbook_id"}),
         "timeout_s": 60.0,
     },
     "read_excel_workbook": {
         "idempotent": True,  # read only
         "risk_level": RiskLevel.LOW,
         "permissions": frozenset({"storage.generated.read"}),
+        "capability": "spreadsheet.read",
         "timeout_s": 30.0,
     },
     "validate_excel_workbook": {
@@ -41,6 +44,7 @@ _EXCEL_POLICY: dict[str, dict] = {
             "storage.generated.write",
             "process.spawn.libreoffice",
         }),
+        "capability": "spreadsheet.validate",
         "timeout_s": 180.0,
     },
 }

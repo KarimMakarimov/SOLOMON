@@ -1114,6 +1114,25 @@ class _SolomonHomeState extends State<SolomonHome> {
         return;
       }
 
+      if (type == 'plan') {
+        final steps = event['steps'];
+        if (event['mode'] != 'plan' || steps is! List || steps.isEmpty) return;
+        final titles = steps
+            .whereType<Map>()
+            .map((step) => step['title']?.toString() ?? '')
+            .where((title) => title.isNotEmpty)
+            .join(' → ');
+        updateAssistant(
+          (current) => ChatMessage(
+            role: 'assistant',
+            content: current.content,
+            activities: current.activities,
+            status: 'Plan (${steps.length} steps): $titles',
+          ),
+        );
+        return;
+      }
+
       if (type == 'agent_status') {
         updateAssistant(
           (current) => ChatMessage(

@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager, closing
 from typing import Any, Literal
@@ -46,6 +47,8 @@ from document_agent.excel.tools import resolve_excel_workbook
 from security import audit
 from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
+from orchestrator.planner import Planner
+from orchestrator.task_view import task_representation
 from security.permissions import Decision, PermissionManager
 from security.secret_file import read_secret_file
 from tools import ToolError, ToolErrorCode, ToolExecutor, ToolResult, build_default_registry
@@ -329,6 +332,18 @@ def context_manager(temporary: bool = False) -> ContextManager:
             client=client, model=MODEL_NAME, gateway=LLM_GATEWAY,
             count_text=TOKEN_COUNTER.count_text, extra_body=MODEL_PROFILE.extra_body(),
         )
+    planner = None
+    if SETTINGS.planner:
+        permissions = TOOL_EXECUTOR.permissions
+        planner = Planner(
+            client=client, model=MODEL_NAME, gateway=LLM_GATEWAY,
+            count_prompt=lambda messages: TOKEN_COUNTER.count_prompt(messages, None),
+            specs=TOOL_REGISTRY.specs(),
+            denied=lambda spec: permissions.decide(spec).decision is Decision.DENY,
+            asks=lambda spec: permissions.decide(spec).decision is Decision.ASK,
+            extra_body=MODEL_PROFILE.extra_body(),
+            max_steps=SETTINGS.planner_max_steps, timeout_s=SETTINGS.planner_timeout_s,
+        )
     manager = ContextManager(
         store=TEMPORARY_CONTEXT_STORE if temporary else CONTEXT_STORE,
         counter=TOKEN_COUNTER,
@@ -340,6 +355,7 @@ def context_manager(temporary: bool = False) -> ContextManager:
         summarizer=summarizer,
         approval_status=_approval_status,
         temporary=temporary,
+        planner=planner,
     )
     manager.stats = CONTEXT_STATS
     return manager
@@ -462,9 +478,9 @@ def _start_task(
 ):
     """Record a task for the latest user message (one request = one task in 5.1).
 
-    Returns ``(task context, initial messages)``. ``history`` ends with the
-    user message; earlier messages are offered to the composer, which keeps
-    the newest that fit the token budget.
+    ``history`` ends with the user message; earlier messages are offered to
+    the composer, which keeps the newest that fit the token budget. The
+    caller plans the task (5.2) and then takes ``task.initial_messages()``.
     """
 
     if not history or history[-1].get("role") != "user":
@@ -480,7 +496,8 @@ def _start_task(
         max_rounds=MAX_AGENT_ROUNDS,
         max_tool_calls=MAX_TOOL_CALLS,
     )
-    return task, task.initial_messages()
+    task.has_documents = bool(document_context)
+    return task
 
 
 def _build_selected_document_context(
@@ -510,12 +527,17 @@ def generate_reply(
 
     task = None
     try:
-        task, messages = _start_task(history, document_context, conversation_id)
-        with closing(_agent_events(messages, stream=False, context=task)) as events:
+        task = _start_task(history, document_context, conversation_id)
+        planned = task.plan_request(documents=int(task.has_documents))
+        if planned.mode == "clarify":
+            task.finish("completed")
+            return planned.plan.question
+        with closing(_agent_events(task.initial_messages(), stream=False, context=task)) as events:
             for event in events:
                 if isinstance(event, AgentFinished):
+                    text = event.text + task.completion_note()
                     task.finish("completed")
-                    return event.text
+                    return text
         raise RuntimeError("The agent finished without an answer.")
 
     except Exception as error:
@@ -705,9 +727,26 @@ def stream_model_response(
     task = None
     events = None
     try:
-        task, messages = _start_task(history, document_context, conversation_id)
+        task = _start_task(history, document_context, conversation_id)
+        if SETTINGS.planner:
+            yield make_sse_event({"type": "agent_status", "status": "planning", "message": "Planning the task"})
+        planned = task.plan_request(documents=int(task.has_documents))
+        if SETTINGS.planner:
+            yield make_sse_event(planned.event())
+        if planned.mode == "clarify":
+            question = planned.plan.question
+            yield make_sse_event({"token": question})
+            if conversation_id is not None:
+                if user_content is None:
+                    raise RuntimeError("Missing user message for database saving.")
+                save_exchange(conversation_id=conversation_id, user_content=user_content,
+                              assistant_content=question)
+            task.finish("completed")
+            yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready"})
+            yield make_sse_event({"done": True})
+            return
         events = _agent_events(
-            messages,
+            task.initial_messages(),
             stream=True,
             approvals=_StreamApprovals(APPROVAL_GATE, conversation_id),
             context=task,
@@ -717,13 +756,18 @@ def stream_model_response(
                 yield make_sse_event(_sse_payload(event))
                 continue
 
+            answer = event.text
+            note = task.completion_note()
+            if note:
+                answer += note
+                yield make_sse_event({"token": note})
             if conversation_id is not None:
                 if user_content is None:
                     raise RuntimeError("Missing user message for database saving.")
                 save_exchange(
                     conversation_id=conversation_id,
                     user_content=user_content,
-                    assistant_content=event.text,
+                    assistant_content=answer,
                 )
                 logger.info("Conversation %s saved", conversation_id)
 
@@ -817,6 +861,25 @@ def loaded_model() -> str | None:
 # Filled by the lifespan; read by GET /system/status (roadmap 4.5).
 STATUS_CONTEXT: dict[str, Any] = {"started_at": time.time(), "consistency": None}
 GPU_PROBE = system_status.GpuProbe()
+
+
+@app.get("/tasks/{task_id}")
+def get_task(task_id: str):
+    """The task representation (roadmap 5.2): request, plan, steps, tools, risk, budget, results."""
+
+    try:
+        uuid.UUID(task_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Task not found")
+    for store in (CONTEXT_STORE, TEMPORARY_CONTEXT_STORE):
+        try:
+            found = task_representation(store, task_id, max_rounds=MAX_AGENT_ROUNDS, max_tool_calls=MAX_TOOL_CALLS)
+        except Exception:
+            logger.exception("Could not read task %s", task_id)
+            raise HTTPException(status_code=500, detail="The task could not be read")
+        if found is not None:
+            return found
+    raise HTTPException(status_code=404, detail="Task not found")
 
 
 @app.get("/system/status")

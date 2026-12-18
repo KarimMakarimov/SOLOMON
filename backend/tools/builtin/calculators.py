@@ -94,6 +94,7 @@ CALCULATOR_TOOLS = [
         handler=calculate_area,
         risk_level=RiskLevel.LOW,
         idempotent=True,  # pure calculation
+        capability="calculation",
         permissions=frozenset(),
         timeout_s=5.0,
     ),
@@ -116,6 +117,7 @@ CALCULATOR_TOOLS = [
         handler=calculate_average,
         risk_level=RiskLevel.LOW,
         idempotent=True,  # pure calculation
+        capability="calculation",
         permissions=frozenset(),
         timeout_s=5.0,
     ),
@@ -133,6 +135,7 @@ CALCULATOR_TOOLS = [
         handler=celsius_to_fahrenheit,
         risk_level=RiskLevel.LOW,
         idempotent=True,  # pure calculation
+        capability="calculation",
         permissions=frozenset(),
         timeout_s=5.0,
     ),

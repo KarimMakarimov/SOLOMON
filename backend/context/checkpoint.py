@@ -1,4 +1,4 @@
-"""Checkpoint schema v1: build, validate and render (roadmap 5.1).
+"""Checkpoint schema v2: build, validate and render (roadmap 5.1, plan in 5.2).
 
 A checkpoint is the task's state *derived from SOLOMON's own records* — the
 task row, the execution ledger, artifacts on disk, run counters — so it can
@@ -24,13 +24,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from security.redaction import redact, redact_text, truncate
 
-from .artifacts import artifacts_in, download_url
-from .store import CheckpointRecord, ContextStore, ExecutionRecord, TaskRecord, utcnow
+from orchestrator.plan import PlanBody, plan_digest
+from orchestrator.plan import progress as plan_progress
 
-CHECKPOINT_VERSION = 1
-SUPPORTED_VERSIONS = frozenset({1})
+from .artifacts import artifacts_in, download_url
+from .store import CheckpointRecord, ContextStore, ExecutionRecord, PlanRecord, TaskRecord, utcnow
+
+# v2 (5.2) adds the plan reference; v1 bodies (5.1) are still read.
+CHECKPOINT_VERSION = 2
+SUPPORTED_VERSIONS = frozenset({1, 2})
 RESULT_SUMMARY_CHARS = 300
-ARGUMENTS_SUMMARY_CHARS = 120
+ARGUMENTS_SUMMARY_CHARS = 80
 MAX_GOAL_CHARS = 4000
 
 Resolver = Callable[[str], "tuple[str, int] | None"]
@@ -145,8 +149,26 @@ class Integrity(_Strict):
     body_sha256: str
 
 
+class PlanStepState(_Strict):
+    step_id: str
+    title: str = Field(max_length=300)
+    tool: str | None
+    calls: int = Field(ge=1)
+    done_calls: int = Field(ge=0)
+    failed_calls: int = Field(ge=0)
+    status: Literal["pending", "in_progress", "completed"]
+
+
+class PlanBlock(_Strict):
+    plan_id: str
+    plan_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    objective: str = Field(max_length=400)
+    steps: list[PlanStepState]
+    unplanned_executions: list[str] = Field(default_factory=list)
+
+
 class Checkpoint(_Strict):
-    checkpoint_version: Literal[1] = CHECKPOINT_VERSION
+    checkpoint_version: Literal[1, 2] = CHECKPOINT_VERSION
     checkpoint_id: str
     parent_checkpoint_id: str | None
     task_id: str
@@ -167,6 +189,7 @@ class Checkpoint(_Strict):
     conversation: ConversationBlock
     model: ModelBlock
     budgets: Budgets
+    plan: PlanBlock | None = None
     integrity: Integrity
 
 
@@ -260,6 +283,7 @@ def build_checkpoint(
     conversation: dict[str, Any] | None = None,
     included_up_to_message_id: int | None = None,
     sequence: int | None = None,
+    plan: PlanRecord | None = None,
 ) -> Checkpoint:
     """Deterministic checkpoint from authoritative records (no model involved)."""
 
@@ -315,6 +339,15 @@ def build_checkpoint(
                    if task.status != "interrupted" else
                    "The previous run was interrupted; tell the user what was done and what is unknown.")
 
+    plan_block, constraints, criteria = None, [], []
+    if plan is not None:
+        body_plan = PlanBody.model_validate(plan.body)
+        steps, unplanned = plan_progress(body_plan, executions)
+        plan_block = PlanBlock(plan_id=plan.id, plan_sha256=plan.body_sha256, objective=body_plan.objective,
+                               steps=[PlanStepState(**step.as_dict()) for step in steps],
+                               unplanned_executions=unplanned)
+        constraints, criteria = list(body_plan.constraints), list(body_plan.acceptance_criteria)
+
     conversation = conversation or {}
     source = "deterministic+model_summary" if conversation.get("summary") else "deterministic"
     if sequence is None:
@@ -330,6 +363,7 @@ def build_checkpoint(
         "reason": reason,
         "source": source,
         "task": TaskBlock(goal=truncate(redact_text(task.goal), MAX_GOAL_CHARS), status=task.status,
+                          constraints=constraints, acceptance_criteria=criteria,
                           phase="interrupted" if task.status == "interrupted" else "compacting"),
         "steps": Steps(active=active, completed=completed_steps,
                        dependencies={active.step_id: [completed_steps[-1].step_id]} if completed_steps else {}),
@@ -348,6 +382,7 @@ def build_checkpoint(
                            prompt_tokens_total=task.prompt_tokens_total,
                            completion_tokens_total=task.completion_tokens_total,
                            max_rounds=max_rounds, max_tool_calls=max_tool_calls),
+        "plan": plan_block,
         "integrity": Integrity(body_sha256="0" * 64),
     }
     checkpoint = Checkpoint(**body)
@@ -432,6 +467,8 @@ def validate_checkpoint(
         elif found[0] != artifact.sha256:
             warnings.append(f"{artifact.ref} changed since the checkpoint; re-verify it")
 
+    problems += _plan_problems(checkpoint, store, task)
+
     secrets = secret_findings(dumped)
     if secrets:
         problems.append(f"secrets: {len(secrets)} string(s) look like credentials")
@@ -451,6 +488,34 @@ def validate_checkpoint(
     if problems:
         raise CheckpointInvalid(problems)
     return checkpoint, warnings
+
+
+def _plan_problems(checkpoint: Checkpoint, store: ContextStore, task: TaskRecord | None) -> list[str]:
+    """The plan reference must name the task's active plan and match the ledger."""
+
+    if task is None:
+        return []
+    block = checkpoint.plan
+    if block is None:
+        if checkpoint.checkpoint_version >= 2 and task.active_plan_id:
+            return ["plan: the task has a plan but the checkpoint does not reference it"]
+        return []
+    record = store.get_plan(block.plan_id)
+    if record is None or record.task_id != task.id:
+        return ["plan: not found for this task"]
+    problems = []
+    if task.active_plan_id != record.id or record.status != "active":
+        problems.append("plan: not the task's active plan")
+    if plan_digest(record.body) != record.body_sha256 or record.body_sha256 != block.plan_sha256:
+        problems.append("plan: digest does not match")
+    try:
+        steps, unplanned = plan_progress(PlanBody.model_validate(record.body), store.executions(task.id))
+    except ValidationError:
+        return [*problems, "plan: stored plan does not match the schema"]
+    if [step.as_dict() for step in steps] != [state.model_dump() for state in block.steps] \
+            or unplanned != block.unplanned_executions:
+        problems.append("plan: step progress differs from the ledger")
+    return problems
 
 
 # ------------------------------------------------------------------ render
@@ -476,10 +541,16 @@ def render_progress(checkpoint: Checkpoint, tool_names: list[str] | None = None,
     lines = ["[SOLOMON progress note, not written by the user] Work on this request has already started. "
              "These tool calls were made and their results are final; do not make them again:",
              *execution_lines(checkpoint, max_executions)]
-    if not_done:
+    if not_done and checkpoint.plan is None:  # a plan shows every step's status itself
         lines.append(f"Not called yet: {', '.join(not_done)}.")
     lines.append("Continue with the next step that is not done.")
     return "\n".join(lines)
+
+
+def short_ref(execution_id: str) -> str:
+    """First 8 hex digits: unique within a task and ~20 tokens cheaper than a UUID (5.2 measurement)."""
+
+    return execution_id.replace("-", "")[:8]
 
 
 def execution_lines(checkpoint: Checkpoint, max_executions: int = 40) -> list[str]:
@@ -494,7 +565,7 @@ def execution_lines(checkpoint: Checkpoint, max_executions: int = 40) -> list[st
         replay = " (recorded result reused)" if entry.deduplicated_from else ""
         arguments = f"({entry.arguments_summary})" if entry.arguments_summary else ""
         lines.append(f"- round {entry.round} {entry.tool}{arguments} [{mark}]{replay} "
-                     f"exec:{entry.execution_id} → {summary}")
+                     f"exec:{short_ref(entry.execution_id)} → {summary}")
     return lines
 
 
@@ -531,10 +602,15 @@ def render_state(checkpoint: Checkpoint, *, max_executions: int = 40, request_fo
     called = {entry.tool for entry in executions}
     goal_text = checkpoint.task.goal
     not_done = [name for name in (tool_names or []) if name in goal_text and name not in called]
-    if not_done:
+    if not_done and not (request_follows and checkpoint.plan is not None):
         lines.append(f"Not called yet in this task (named in the request): {', '.join(not_done)}.")
     lines.append("Only the calls listed above happened. A step that is not listed has NOT been done: "
                  "do not say it was, and never invent a result or a link.")
+    if checkpoint.plan is not None and not request_follows:
+        # A running task shows its plan next to the request; this is for a later request.
+        marks = {"completed": "done", "in_progress": "started", "pending": "not done"}
+        lines.append("Plan steps: " + "; ".join(
+            f"{step.step_id} {step.title} [{marks[step.status]}]" for step in checkpoint.plan.steps))
     lines.append(f"Next: {checkpoint.next_action}")
     conversation = checkpoint.conversation
     if conversation.summary:

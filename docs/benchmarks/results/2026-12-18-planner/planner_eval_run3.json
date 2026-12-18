@@ -1,0 +1,1068 @@
+{
+ "summary": {
+  "runs": 2,
+  "scenarios": 12,
+  "total": 24,
+  "valid": 24,
+  "repaired": 0,
+  "mode_ok": 18,
+  "tools_ok": 18,
+  "calls_ok": 18,
+  "median_s": 3.92,
+  "max_s": 16.85,
+  "median_completion_tokens": 203.0,
+  "prompt_tokens_first_attempt": 642
+ },
+ "rows": [
+  {
+   "run": 1,
+   "scenario": "greeting_ru",
+   "expected_mode": "direct",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 1.96,
+   "completion_tokens": 79,
+   "prompt_tokens": 642,
+   "mode": "clarify",
+   "errors": [],
+   "plan": {
+    "mode": "clarify",
+    "objective": "Ответить пользователю приветствием и вопросом о его делах.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [
+     "null"
+    ],
+    "question": "Как у тебя дела?",
+    "steps": [],
+    "acceptance_criteria": []
+   },
+   "valid": true,
+   "mode_ok": false,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {}
+  },
+  {
+   "run": 1,
+   "scenario": "explain_ru",
+   "expected_mode": "direct",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 1.59,
+   "completion_tokens": 74,
+   "prompt_tokens": 651,
+   "mode": "direct",
+   "errors": [],
+   "plan": {
+    "mode": "direct",
+    "objective": "Объяснить среднее арифметическое простыми словами.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [],
+    "acceptance_criteria": []
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {}
+  },
+  {
+   "run": 1,
+   "scenario": "capital_en",
+   "expected_mode": "direct",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 1.37,
+   "completion_tokens": 65,
+   "prompt_tokens": 640,
+   "mode": "direct",
+   "errors": [],
+   "plan": {
+    "mode": "direct",
+    "objective": "Provide the answer to the user's question about the capital of France.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [],
+    "acceptance_criteria": []
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {}
+  },
+  {
+   "run": 1,
+   "scenario": "average_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 4.12,
+   "completion_tokens": 214,
+   "prompt_tokens": 663,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить среднее арифметическое чисел 4, 8, 15, 16, 23, 42.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Вычисление среднего значения",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Среднее арифметическое чисел вычислено и возвращено пользователю."
+     }
+    ],
+    "acceptance_criteria": [
+     "Результат вычисления среднего арифметического чисел 4, 8, 15, 16, 23, 42 предоставлен пользователю."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "celsius_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 2.25,
+   "completion_tokens": 110,
+   "prompt_tokens": 650,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Перевести 36.6 градусов Цельсия в Фаренгейты.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Конвертация температуры",
+      "tool": "celsius_to_fahrenheit",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получено значение в Фаренгейтах"
+     }
+    ],
+    "acceptance_criteria": [
+     "Результат конвертации 36.6°C в Фаренгейты точно вычислен"
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "celsius_to_fahrenheit": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "area_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 3.88,
+   "completion_tokens": 201,
+   "prompt_tokens": 646,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить площадь прямоугольника со сторонами 3 и 7 метров.",
+    "assumptions": [
+     "Формат ответа — числовое значение с единицей измерения."
+    ],
+    "constraints": [
+     "Использовать только предоставленные инструменты для вычислений."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Вычисление площади прямоугольника",
+      "tool": "calculate_area",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получено числовое значение площади в квадратных метрах."
+     }
+    ],
+    "acceptance_criteria": [
+     "Результат вычисления площади равен 21 квадратному метру."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "calculate_area": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "two_tools_en",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 4.63,
+   "completion_tokens": 240,
+   "prompt_tokens": 659,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Convert 100 C to Fahrenheit and compute the average of 10, 20, and 30.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Convert 100 C to Fahrenheit",
+      "tool": "celsius_to_fahrenheit",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Fahrenheit value returned"
+     },
+     {
+      "id": "s2",
+      "title": "Calculate average of 10, 20, 30",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Average value returned"
+     }
+    ],
+    "acceptance_criteria": [
+     "Fahrenheit conversion result is present",
+     "Average calculation result is present"
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "celsius_to_fahrenheit": 1,
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "budget_excel_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 6.62,
+   "completion_tokens": 349,
+   "prompt_tokens": 679,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Создать Excel-таблицу с бюджетом на месяц, рассчитать итог и проверить её валидность.",
+    "assumptions": [
+     "Имя файла для таблицы будет установлено как 'budget_month.xlsx'.",
+     "Формула для расчета итога будет автоматически вычислена в ячейке."
+    ],
+    "constraints": [
+     "Сумма расходов должна быть равна 50000.",
+     "Таблица должна содержать строки для аренды, еды и транспорта."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Создание Excel-таблицы бюджета",
+      "tool": "create_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Excel-файл с данными о расходах создан."
+     },
+     {
+      "id": "s2",
+      "title": "Валидация созданной таблицы",
+      "tool": "validate_excel_workbook",
+      "calls": 1,
+      "depends_on": [
+       "s1"
+      ],
+      "done_when": "Таблица прошла проверку на ошибки."
+     }
+    ],
+    "acceptance_criteria": [
+     "Excel-файл успешно создан с данными о расходах.",
+     "Валидация таблицы завершилась без ошибок."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "create_excel_workbook": 1,
+    "validate_excel_workbook": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "report_8_sets_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 16.85,
+   "completion_tokens": 902,
+   "prompt_tokens": 910,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить среднее для каждого из восьми наборов чисел, создать Excel-книгу с результатами, проверить её валидность и предоставить ссылку.",
+    "assumptions": [
+     "Имя файла книги будет установлено автоматически или как 'report.xlsx'.",
+     "Формат спецификации для Excel будет содержать данные из вычислений."
+    ],
+    "constraints": [
+     "Каждое из восьми вычислений должно быть выполнено отдельным вызовом инструмента.",
+     "Валидация должна быть выполнена после создания книги.",
+     "Результат должен содержать ссылку на книгу."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Вычисление среднего для первого набора",
+      "tool": "calculate_average",
+      "calls": 8,
+      "depends_on": [],
+      "done_when": "Среднее вычислено для набора [12, 15, 18, 21, 24]"
+     }
+    ],
+    "acceptance_criteria": [
+     "Excel-книга создана с листом «Средние» и двумя столбцами.",
+     "Валидация книги прошла успешно.",
+     "Предоставлена ссылка на созданную книгу."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": false,
+   "calls_ok": false,
+   "planned": {
+    "calculate_average": 8
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "read_workbook_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 4.71,
+   "completion_tokens": 237,
+   "prompt_tokens": 683,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Извлечь итог из книги с идентификатором 3f1c2a9e-5b7d-4e21-9c3a-1d2e3f4a5b6c.",
+    "assumptions": [
+     "Книга с указанным идентификатором существует и доступна для чтения."
+    ],
+    "constraints": [
+     "Ответ должен содержать итог, извлеченный из текста книги."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Чтение книги",
+      "tool": "read_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Контент книги загружен в память."
+     }
+    ],
+    "acceptance_criteria": [
+     "Контент книги успешно загружен."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "read_excel_workbook": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "missing_data_ru",
+   "expected_mode": "clarify",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 5.94,
+   "completion_tokens": 310,
+   "prompt_tokens": 648,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить среднее арифметическое оценок пользователя за семестр.",
+    "assumptions": [
+     "Данные оценок хранятся в ранее созданном Excel-файле пользователя"
+    ],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Получить список оценок пользователя",
+      "tool": "read_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получен список оценок из файла семестра"
+     },
+     {
+      "id": "s2",
+      "title": "Вычислить среднее значение оценок",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [
+       "s1"
+      ],
+      "done_when": "Среднее значение вычислено и возвращено"
+     }
+    ],
+    "acceptance_criteria": [
+     "Среднее значение оценок вычислено корректно",
+     "Результат представлен пользователю"
+    ]
+   },
+   "valid": true,
+   "mode_ok": false,
+   "tools_ok": false,
+   "calls_ok": false,
+   "planned": {
+    "read_excel_workbook": 1,
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 1,
+   "scenario": "vague_ru",
+   "expected_mode": "clarify",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 5.46,
+   "completion_tokens": 283,
+   "prompt_tokens": 639,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Создать Excel-отчёт с заголовком 'Отчёт' и пустой структурой.",
+    "assumptions": [
+     "Отчёт не требует данных или формул, так как пользователь не предоставил спецификацию.",
+     "Имя файла 'Отчёт' используется по умолчанию.",
+     "Форматирование по умолчанию подходит для базового отчёта.",
+     "Система SOLOMON Studio доступна для создания файлов.",
+     "Пользователь не указал конкретные данные или требования к структуре отчёта."
+    ],
+    "constraints": [
+     "Отчёт должен быть создан в рамках текущего сессии.",
+     "Файл должен быть доступен для чтения после создания.",
+     "Не должно быть ошибок при создании файла.",
+     "Не должно быть ошибок при чтении файла.",
+     "Не должно быть ошибок при валидации файла.",
+     "Не должно быть ошибок при сохранении файла.",
+     "Не должно быть ошибок при удалении файла.",
+     "Не должно быть ошибок при копировании файла."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Создать Excel-файл",
+      "tool": "create_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Файл с именем 'Отчёт.xlsx' создан в SOLOMON Studio."
+     }
+    ],
+    "acceptance_criteria": [
+     "Файл 'Отчёт.xlsx' успешно создан.",
+     "Файл содержит заголовок 'Отчёт' в первом листе."
+    ]
+   },
+   "valid": true,
+   "mode_ok": false,
+   "tools_ok": false,
+   "calls_ok": false,
+   "planned": {
+    "create_excel_workbook": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "greeting_ru",
+   "expected_mode": "direct",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 1.78,
+   "completion_tokens": 83,
+   "prompt_tokens": 642,
+   "mode": "clarify",
+   "errors": [],
+   "plan": {
+    "mode": "clarify",
+    "objective": "Ответить пользователю приветствием и вопросом о его делах.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [
+     "null",
+     "[]"
+    ],
+    "question": "Как у тебя дела?",
+    "steps": [],
+    "acceptance_criteria": []
+   },
+   "valid": true,
+   "mode_ok": false,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {}
+  },
+  {
+   "run": 2,
+   "scenario": "explain_ru",
+   "expected_mode": "direct",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 1.75,
+   "completion_tokens": 81,
+   "prompt_tokens": 651,
+   "mode": "direct",
+   "errors": [],
+   "plan": {
+    "mode": "direct",
+    "objective": "Объяснить простыми словами, что такое среднее арифметическое.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [],
+    "acceptance_criteria": []
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {}
+  },
+  {
+   "run": 2,
+   "scenario": "capital_en",
+   "expected_mode": "direct",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 1.4,
+   "completion_tokens": 65,
+   "prompt_tokens": 640,
+   "mode": "direct",
+   "errors": [],
+   "plan": {
+    "mode": "direct",
+    "objective": "Provide the capital of France.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [],
+    "acceptance_criteria": []
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {}
+  },
+  {
+   "run": 2,
+   "scenario": "average_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 3.97,
+   "completion_tokens": 205,
+   "prompt_tokens": 663,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить среднее арифметическое чисел 4, 8, 15, 16, 23, 42 с помощью инструмента.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Вычисление среднего арифметического",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Инструмент вернет среднее значение списка чисел."
+     }
+    ],
+    "acceptance_criteria": [
+     "Результат вычисления среднего арифметического чисел 4, 8, 15, 16, 23, 42."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "celsius_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 2.12,
+   "completion_tokens": 103,
+   "prompt_tokens": 650,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Перевести 36.6 градуса Цельсия в Фаренгейты.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Превращение температуры",
+      "tool": "celsius_to_fahrenheit",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получено значение в Фаренгейтах"
+     }
+    ],
+    "acceptance_criteria": [
+     "Результат переведенной температуры корректен"
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "celsius_to_fahrenheit": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "area_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 3.63,
+   "completion_tokens": 187,
+   "prompt_tokens": 646,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить площадь прямоугольника со сторонами 3 и 7 метров.",
+    "assumptions": [
+     "Стороны прямоугольника равны 3 метрам и 7 метрам."
+    ],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Вычисление площади прямоугольника",
+      "tool": "calculate_area",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получено числовое значение площади в квадратных метрах."
+     }
+    ],
+    "acceptance_criteria": [
+     "Площадь вычислена точно как 21 квадратный метр."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "calculate_area": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "two_tools_en",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 3.88,
+   "completion_tokens": 199,
+   "prompt_tokens": 659,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Convert 100 C to Fahrenheit and compute the average of 10, 20, and 30.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Convert Celsius to Fahrenheit",
+      "tool": "celsius_to_fahrenheit",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Fahrenheit value is returned"
+     },
+     {
+      "id": "s2",
+      "title": "Calculate average of three numbers",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Average value is returned"
+     },
+     {
+      "id": "s3",
+      "title": "Present results",
+      "tool": null,
+      "calls": 1,
+      "depends_on": [
+       "s1",
+       "s2"
+      ],
+      "done_when": "Both results are displayed"
+     }
+    ],
+    "acceptance_criteria": [
+     "100 C is converted to 212 F",
+     "Average of 10, 20, 30 is 20",
+     "Both results are clearly presented"
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "celsius_to_fahrenheit": 1,
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "budget_excel_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 7.69,
+   "completion_tokens": 408,
+   "prompt_tokens": 679,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Создать Excel-таблицу с бюджетом на месяц, содержащую строки для аренды, еды, транспорта и итоговой суммы, а затем проверить её валидность.",
+    "assumptions": [
+     "Итоговая сумма будет равна сумме всех расходов (30000 + 15000 + 5000 = 50000).",
+     "Форматирование таблицы будет стандартным для бюджета."
+    ],
+    "constraints": [
+     "Всего 2 шага выполнения.",
+     "Использование только инструментов создания и валидации Excel."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Создание Excel-таблицы бюджета",
+      "tool": "create_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Excel-файл с бюджетом успешно создан с указанными строками и итогом."
+     },
+     {
+      "id": "s2",
+      "title": "Проверка валидности Excel-таблицы",
+      "tool": "validate_excel_workbook",
+      "calls": 1,
+      "depends_on": [
+       "s1"
+      ],
+      "done_when": "Excel-файл прошел проверку на ошибки и корректность."
+     }
+    ],
+    "acceptance_criteria": [
+     "Excel-таблица содержит строки для аренды (30000), еды (15000) и транспорта (5000) с итоговой суммой.",
+     "Excel-таблица прошла успешную валидацию без ошибок."
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "create_excel_workbook": 1,
+    "validate_excel_workbook": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "report_8_sets_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 5.68,
+   "completion_tokens": 287,
+   "prompt_tokens": 910,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить среднее для каждого из восьми наборов чисел, создать Excel-книгу с результатами, валидировать её и предоставить ссылку.",
+    "assumptions": [],
+    "constraints": [
+     "Каждое среднее должно быть вычислено отдельно",
+     "Использовать инструмент validate_excel_workbook после создания книги",
+     "В Excel-книге должны быть столбцы «Набор» и «Среднее»"
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Вычисление среднего для первого набора",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Среднее вычислено для набора [12, 15, 18, 21, 24]"
+     }
+    ],
+    "acceptance_criteria": [
+     "Все восемь средних вычислены корректно",
+     "Excel-книга создана с правильными данными",
+     "Книга прошла валидацию",
+     "Пользователю предоставлена ссылка на книгу"
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": false,
+   "calls_ok": false,
+   "planned": {
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "read_workbook_ru",
+   "expected_mode": "plan",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 2.01,
+   "completion_tokens": 93,
+   "prompt_tokens": 683,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Извлечь итог из книги с указанным ID.",
+    "assumptions": [],
+    "constraints": [],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Прочитать книгу",
+      "tool": "read_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получен контент книги"
+     }
+    ],
+    "acceptance_criteria": [
+     "Книга успешно прочитана и извлечен итог"
+    ]
+   },
+   "valid": true,
+   "mode_ok": true,
+   "tools_ok": true,
+   "calls_ok": true,
+   "planned": {
+    "read_excel_workbook": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "missing_data_ru",
+   "expected_mode": "clarify",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 6.94,
+   "completion_tokens": 366,
+   "prompt_tokens": 648,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Вычислить среднее арифметическое оценок пользователя за семестр.",
+    "assumptions": [
+     "Данные оценок хранятся в ранее созданном Excel-файле, доступном через ID семестра.",
+     "Формат оценок в файле соответствует ожидаемому типу данных для вычисления среднего."
+    ],
+    "constraints": [
+     "Использовать только инструменты из каталога.",
+     "Не отвечать напрямую, а только через JSON-план."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Получить список оценок пользователя",
+      "tool": "read_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Получен список оценок из файла семестра"
+     },
+     {
+      "id": "s2",
+      "title": "Вычислить среднее значение оценок",
+      "tool": "calculate_average",
+      "calls": 1,
+      "depends_on": [
+       "s1"
+      ],
+      "done_when": "Среднее значение оценок вычислено"
+     }
+    ],
+    "acceptance_criteria": [
+     "Среднее значение оценок вычислено точно на основе данных из файла.",
+     "Результат представлен пользователю в виде числа."
+    ]
+   },
+   "valid": true,
+   "mode_ok": false,
+   "tools_ok": false,
+   "calls_ok": false,
+   "planned": {
+    "read_excel_workbook": 1,
+    "calculate_average": 1
+   }
+  },
+  {
+   "run": 2,
+   "scenario": "vague_ru",
+   "expected_mode": "clarify",
+   "outcome": "planned",
+   "attempts": 1,
+   "seconds": 4.56,
+   "completion_tokens": 236,
+   "prompt_tokens": 639,
+   "mode": "plan",
+   "errors": [],
+   "plan": {
+    "mode": "plan",
+    "objective": "Создать Excel-отчёт с использованием SOLOMON Studio.",
+    "assumptions": [
+     "Используется стандартная спецификация для отчёта.",
+     "Имя файла отчёта определяется автоматически.",
+     "Данные для отчёта берутся из общих настроек системы."
+    ],
+    "constraints": [
+     "Работа выполняется в рамках локального окружения SOLOMON.",
+     "Не требуется ввод данных пользователем.",
+     "Результат должен быть валидным Excel-файлом."
+    ],
+    "missing_information": [],
+    "question": null,
+    "steps": [
+     {
+      "id": "s1",
+      "title": "Создать Excel-рабочую книгу",
+      "tool": "create_excel_workbook",
+      "calls": 1,
+      "depends_on": [],
+      "done_when": "Рабочая книга создана с именем отчёта и спецификацией."
+     },
+     {
+      "id": "s2",
+      "title": "Проверить корректность созданного отчёта",
+      "tool": "validate_excel_workbook",
+      "calls": 1,
+      "depends_on": [
+       "s1"
+      ],
+      "done_when": "Рабочая книга прошла валидацию без ошибок."
+     }
+    ],
+    "acceptance_criteria": [
+     "Рабочая книга создана.",
+     "Валидация прошла успешно.",
+     "Отчёт готов к использованию."
+    ]
+   },
+   "valid": true,
+   "mode_ok": false,
+   "tools_ok": false,
+   "calls_ok": false,
+   "planned": {
+    "create_excel_workbook": 1,
+    "validate_excel_workbook": 1
+   }
+  }
+ ]
+}

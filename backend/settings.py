@@ -52,6 +52,9 @@ Context Manager (roadmap 5.1; see ``context/``):
 | ``context_elide_tool_tokens`` | ``SOLOMON_CONTEXT_ELIDE_TOOL_TOKENS`` | ``300`` (older tool results above this size become references) |
 | ``checkpoint_retention`` | ``SOLOMON_CHECKPOINT_RETENTION`` | ``5`` (checkpoints kept per finished task) |
 | ``context_model_summary`` | ``SOLOMON_CONTEXT_MODEL_SUMMARY`` | ``on``: at a handoff the model also summarises the conversation leaving the context (untrusted, optional; ``off`` = deterministic checkpoints only) |
+| ``planner`` | ``SOLOMON_PLANNER`` | ``on``: one planning call per request turns it into a validated plan (roadmap 5.2); ``off`` = unplanned agent loop |
+| ``planner_max_steps`` | ``SOLOMON_PLANNER_MAX_STEPS`` | ``8`` (1–12) steps per plan |
+| ``planner_timeout_s`` | ``SOLOMON_PLANNER_TIMEOUT_S`` | ``60`` (5–600) seconds per planning call |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
 
@@ -135,6 +138,9 @@ class Settings:
     context_elide_tool_tokens: int = 300
     checkpoint_retention: int = 5
     context_model_summary: bool = True
+    planner: bool = True
+    planner_max_steps: int = 8
+    planner_timeout_s: int = 60
     medium_risk_policy: str = "ask"
     high_risk_policy: str = "ask"
     deny_tools: tuple[str, ...] = ()
@@ -325,6 +331,9 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         context_elide_tool_tokens=read.integer("CONTEXT_ELIDE_TOOL_TOKENS", 300, minimum=50, maximum=100000),
         checkpoint_retention=read.integer("CHECKPOINT_RETENTION", 5, minimum=1, maximum=100),
         context_model_summary=read.choice("CONTEXT_MODEL_SUMMARY", "on", ("on", "off")) == "on",
+        planner=read.choice("PLANNER", "on", ("on", "off")) == "on",
+        planner_max_steps=read.integer("PLANNER_MAX_STEPS", 8, minimum=1, maximum=12),
+        planner_timeout_s=read.integer("PLANNER_TIMEOUT_S", 60, minimum=5, maximum=600),
         medium_risk_policy=read.choice("MEDIUM_RISK_POLICY", "ask", ("allow", "ask", "deny")),
         high_risk_policy=read.choice("HIGH_RISK_POLICY", "ask", ("ask", "deny")),
         deny_tools=read.names("DENY_TOOLS"),

@@ -15,7 +15,7 @@ import pytest
 import database
 import migrations
 from context import InMemoryContextStore, PostgresContextStore, TaskRecord
-from context.store import CheckpointRecord, ExecutionRecord, utcnow
+from context.store import CheckpointRecord, ExecutionRecord, PlanRecord, utcnow
 
 pytestmark = pytest.mark.integration
 
@@ -184,3 +184,29 @@ def test_long_task_hands_off_through_postgres(pg_schema):
     assert active.status == "active" and active.body["task_id"] == task.id
     assert len(store.executions(task.id)) == 10
     assert all(s["status"] == "retired" for s in store.sessions(task.id))
+
+
+def plan_record(task_id, version=1, status="active", **values):
+    body = {"mode": "plan", "objective": "o", "steps": [{"id": "s1", "tool": None}]}
+    return PlanRecord(id=str(uuid.uuid4()), task_id=task_id, version=version, mode="plan", source="model",
+                      status=status, body=body, body_sha256="b" * 64, **values)
+
+
+def test_plans_are_versioned_per_task_and_set_on_the_task(store):
+    task = new_task(store)
+    rejected = plan_record(task.id, 1, "rejected", validation_errors=["unknown tool x"], planner_ms=900,
+                           prompt_tokens=500, completion_tokens=80)
+    active = plan_record(task.id, 2, derived={"required_tools": ["calculate_average"], "risk_level": "low"})
+    store.insert_plan(rejected)
+    store.insert_plan(active)
+    store.update_task(task.id, plan_mode="plan", active_plan_id=active.id, planning_outcome="repaired")
+
+    plans = store.plans(task.id)
+    assert [(p.version, p.status, p.validation_errors) for p in plans] == [
+        (1, "rejected", ["unknown tool x"]), (2, "active", [])]
+    assert store.get_plan(active.id).derived == {"required_tools": ["calculate_average"], "risk_level": "low"}
+    assert store.get_plan(rejected.id).body == rejected.body
+    stored = store.get_task(task.id)
+    assert (stored.plan_mode, stored.active_plan_id, stored.planning_outcome) == ("plan", active.id, "repaired")
+    with pytest.raises(Exception):
+        store.insert_plan(plan_record(task.id, 2))  # one row per version

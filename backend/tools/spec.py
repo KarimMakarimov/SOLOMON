@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 
 TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CAPABILITY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
 
 
 class RiskLevel(str, Enum):
@@ -61,6 +62,12 @@ class ToolSpec:
     same effect as running it once (pure calculations, reads). It defaults to
     ``False``: the execution ledger never repeats such a call whose outcome is
     unknown, and returns the recorded result of a completed identical call.
+    ``capability`` (roadmap 5.2) is the kind of work the tool does, e.g.
+    ``calculation`` or ``spreadsheet.create``; the planner derives a task's
+    required capabilities from it, and the agent registry (5.3) matches it.
+    ``produces`` names result fields that later calls can use as arguments
+    (``create_excel_workbook`` produces ``workbook_id``); the plan validator
+    refuses a step that needs an id nothing provides.
     """
 
     name: str
@@ -71,6 +78,8 @@ class ToolSpec:
     permissions: frozenset[str] = field(default_factory=frozenset)
     timeout_s: float = 30.0
     idempotent: bool = False
+    capability: str = "general"
+    produces: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not TOOL_NAME_PATTERN.fullmatch(self.name):
@@ -87,8 +96,11 @@ class ToolSpec:
             raise ValueError(f"Tool {self.name!r} timeout_s must be positive.")
         if not isinstance(self.idempotent, bool):
             raise ValueError(f"Tool {self.name!r} idempotent must be a bool.")
+        if not isinstance(self.capability, str) or not CAPABILITY_PATTERN.fullmatch(self.capability):
+            raise ValueError(f"Tool {self.name!r} capability must match {CAPABILITY_PATTERN.pattern}.")
         # Normalise permissions so callers may pass any iterable of strings.
         object.__setattr__(self, "permissions", frozenset(self.permissions))
+        object.__setattr__(self, "produces", frozenset(self.produces))
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Return the OpenAI-compatible function declaration for the model."""

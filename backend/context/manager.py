@@ -47,7 +47,12 @@ from .checkpoint import (
 )
 from .composer import ContextComposer, ContextReport, Sections, transcript_rounds
 from .ledger import ExecutionLedger
-from .store import ContextStore, TaskRecord
+from orchestrator.plan import PlanBody, derive, plan_digest, render_plan_note
+from orchestrator.plan import progress as plan_progress
+from orchestrator.plan import completion_note as plan_completion_note
+from orchestrator.plan import normalize as normalize_plan
+
+from .store import ContextStore, PlanRecord, TaskRecord
 from .tokens import TokenCounter
 
 logger = logging.getLogger("solomon.context")
@@ -76,6 +81,32 @@ class ContextStats:
                     "recovered_tasks": self.recovered_tasks, "last_turn": self.last_report}
 
 
+@dataclass
+class PlanOutcome:
+    """What the planner decided for a request (5.2)."""
+
+    mode: str  # direct | plan | clarify | unplanned
+    outcome: str  # planned | repaired | disabled | skipped:… | failed:… | invalid
+    plan: PlanBody | None = None
+    plan_id: str | None = None
+    derived: dict[str, Any] = field(default_factory=dict)
+    planner_ms: int = 0
+
+    def event(self) -> dict[str, Any]:
+        event: dict[str, Any] = {"type": "plan", "mode": self.mode, "outcome": self.outcome,
+                                 "plan_id": self.plan_id, "planner_ms": self.planner_ms}
+        if self.plan is not None:
+            event.update(
+                objective=self.plan.objective, assumptions=self.plan.assumptions,
+                steps=[{"id": step.id, "title": step.title, "tool": step.tool, "calls": step.calls,
+                        "depends_on": step.depends_on} for step in self.plan.steps],
+                acceptance_criteria=self.plan.acceptance_criteria,
+                required_tools=self.derived.get("required_tools", []),
+                risk_level=self.derived.get("risk_level"),
+            )
+        return event
+
+
 class ContextManager:
     def __init__(
         self,
@@ -90,6 +121,7 @@ class ContextManager:
         summarizer: Any = None,
         approval_status: Callable[[str], str | None] | None = None,
         temporary: bool = False,
+        planner: Any = None,
     ) -> None:
         self.store = store
         self.counter = counter
@@ -101,6 +133,7 @@ class ContextManager:
         self.summarizer = summarizer
         self.approval_status = approval_status
         self.temporary = temporary
+        self.planner = planner
         self.composer = ContextComposer(counter, keep_tool_rounds=settings.context_keep_tool_rounds,
                                         elide_tool_tokens=settings.context_elide_tool_tokens)
         self.stats = ContextStats()
@@ -128,6 +161,7 @@ class ContextManager:
         max_tool_calls: int,
     ) -> "TaskContext":
         state = self.interrupted_state(conversation_id) if conversation_id is not None else None
+        clarify_allowed = self._clarify_allowed(conversation_id, history or [])
         task = TaskRecord(id=str(uuid.uuid4()), conversation_id=conversation_id, goal=request)
         try:
             self.store.create_task(task)
@@ -138,7 +172,25 @@ class ContextManager:
             self.stats.tasks += 1
         sections = Sections(system=system, tools=tools, request=request, state=state, documents=documents,
                             history=list(history or []))
-        return TaskContext(self, task, sections, max_rounds=max_rounds, max_tool_calls=max_tool_calls)
+        context = TaskContext(self, task, sections, max_rounds=max_rounds, max_tool_calls=max_tool_calls)
+        context.clarify_allowed = clarify_allowed
+        return context
+
+    def _clarify_allowed(self, conversation_id: int | None, history: list[dict[str, Any]]) -> bool:
+        """The planner may ask the user at most once in a row (design P3)."""
+
+        if conversation_id is None:
+            # Temporary chats keep no tasks: a question as the last reply counts as one.
+            last = next((m for m in reversed(history) if m.get("role") == "assistant"), None)
+            return not (last and isinstance(last.get("content"), str) and last["content"].rstrip().endswith("?"))
+        try:
+            previous = self.store.latest_task(conversation_id, (
+                "running", "compacting", "restoring", "waiting_for_approval", "interrupted",
+                "completed", "failed", "cancelled"))
+        except Exception:
+            logger.exception("Could not read the previous task of conversation %s", conversation_id)
+            return False
+        return previous is None or previous.plan_mode != "clarify"
 
     def interrupted_state(self, conversation_id: int) -> str | None:
         """State of the conversation's interrupted task, reported once."""
@@ -178,6 +230,7 @@ class ContextManager:
                     model = {"model_id": "unknown", "n_ctx": 0, "template_sha256": ""}
                 checkpoint = build_checkpoint(
                     task=task, executions=self.store.executions(task_id), previous=previous, reason="recovery",
+                    plan=self.store.get_plan(task.active_plan_id) if task.active_plan_id else None,
                     tools=[], model=model, max_rounds=max(task.rounds_used, 1),
                     max_tool_calls=max(task.tool_calls_used, 1), resolve=self.resolve,
                     sequence=max((c.sequence for c in self.store.checkpoints(task_id)), default=0) + 1,
@@ -217,8 +270,96 @@ class TaskContext:
         self.compactions = 0
         self.floor = 0  # prompt tokens right after the last handoff
         self.finished = False
+        self.clarify_allowed = True
+        self.plan: PlanBody | None = None
+        self.plan_record: PlanRecord | None = None
         self.session_id = str(uuid.uuid4())
         self._write(lambda: self.store.open_session(self.session_id, self.task_id, None), "open a context session")
+
+    # ---------------------------------------------------------------- planning
+
+    def plan_request(self, *, documents: int = 0) -> PlanOutcome:
+        """Run the planner once for this task's request (5.2); never raises.
+
+        Every attempt with an answer is stored (rejected ones too, for audit);
+        an accepted ``plan`` becomes the task's active plan and is shown to the
+        executing model as a note after the request.
+        """
+
+        planner = self.manager.planner
+        if planner is None:
+            outcome = PlanOutcome("unplanned", "disabled")
+            self._record_planning(outcome)
+            return outcome
+        result = planner.plan(request=self.sections.request, history=self.sections.history,
+                              documents=documents, clarify_allowed=self.clarify_allowed,
+                              max_tool_calls=self.max_tool_calls)
+        planner_ms = sum(attempt.ms for attempt in result.attempts)
+        accepted = result.accepted
+        plan_id = None
+        try:
+            for version, attempt in enumerate(result.attempts, start=1):
+                if attempt.raw is None:
+                    continue
+                is_accepted = attempt is accepted
+                body = (result.plan.model_dump(mode="json") if is_accepted
+                        else normalize_plan(attempt.raw) if isinstance(attempt.raw, dict)
+                        else {"unparsed": str(attempt.raw)[:2000]})
+                mode = body.get("mode") if body.get("mode") in ("direct", "plan", "clarify") else "plan"
+                record = PlanRecord(
+                    id=str(uuid.uuid4()), task_id=self.task_id, version=version, mode=mode, source=attempt.source,
+                    status="active" if is_accepted else "rejected", body=body, body_sha256=plan_digest(body),
+                    validation_errors=list(attempt.errors), planner_ms=attempt.ms,
+                    prompt_tokens=attempt.prompt_tokens, completion_tokens=attempt.completion_tokens,
+                )
+                if is_accepted:
+                    record.derived = derive(result.plan, tools=planner.tools, asks=planner.asks,
+                                            max_rounds=self.max_rounds, max_tool_calls=self.max_tool_calls)
+                    plan_id = record.id
+                    self.plan_record = record
+                self.store.insert_plan(record)
+        except Exception:
+            logger.exception("Task %s: could not store its plan; running unplanned", self.task_id)
+            outcome = PlanOutcome("unplanned", "failed:plan not stored", planner_ms=planner_ms)
+            self.plan_record = None
+            self._record_planning(outcome)
+            return outcome
+
+        if result.plan is None:
+            outcome = PlanOutcome("unplanned", result.outcome, planner_ms=planner_ms)
+        else:
+            outcome = PlanOutcome(result.plan.mode, result.outcome, result.plan, plan_id,
+                                  self.plan_record.derived if self.plan_record else {}, planner_ms)
+            if result.plan.mode == "plan":
+                self.plan = result.plan
+                self.sections.plan = render_plan_note(result.plan)
+        self._record_planning(outcome)
+        logger.info("Task %s: planner %s → %s in %s ms%s", self.task_id, result.outcome, outcome.mode, planner_ms,
+                    f" ({len(result.plan.steps)} steps)" if result.plan is not None and result.plan.steps else "")
+        return outcome
+
+    def completion_note(self) -> str:
+        """Planned tool steps the ledger does not show as done (5.2); "" when none or unplanned."""
+
+        if self.plan is None:
+            return ""
+        try:
+            note = plan_completion_note(self.plan, self.store.executions(self.task_id), self.sections.request)
+        except Exception:
+            logger.exception("Task %s: could not check its plan", self.task_id)
+            return ""
+        if note:
+            logger.warning("Task %s: answered with planned steps not done", self.task_id)
+            self._record_planning(PlanOutcome("plan", "answered with planned steps not done", self.plan,
+                                              self.plan_record.id if self.plan_record else None))
+        return note
+
+    def _record_planning(self, outcome: PlanOutcome) -> None:
+        try:
+            self.store.update_task(self.task_id, plan_mode=outcome.mode, active_plan_id=outcome.plan_id,
+                                   planning_outcome=outcome.outcome[:200])
+        except Exception:
+            logger.exception("Task %s: could not record its planning outcome", self.task_id)
 
     # ---------------------------------------------------------------- loop API
 
@@ -376,7 +517,7 @@ class TaskContext:
                 tools=[schema["function"]["name"] for schema in self.sections.tools],
                 model=self.manager.model_block(), max_rounds=self.max_rounds, max_tool_calls=self.max_tool_calls,
                 resolve=self.manager.resolve, conversation=self._summary(),
-                sequence=self._next_sequence(),
+                sequence=self._next_sequence(), plan=self._active_plan_record(),
             )
             validate_checkpoint(checkpoint.model_dump(mode="json"), store, task_id=self.task_id,
                                 resolve=self.manager.resolve, approval_status=self.manager.approval_status,
@@ -453,6 +594,15 @@ class TaskContext:
         return ContextCompacted(round=round_number, checkpoint_id=stored.id, sequence=stored.sequence,
                                 tokens_before=pinned, prompt_tokens=fitted.report.prompt_tokens)
 
+    def _active_plan_record(self) -> PlanRecord | None:
+        return self.store.get_plan(self.plan_record.id) if self.plan_record is not None else None
+
+    def _plan_note(self) -> str:
+        if self.plan is None:
+            return ""
+        steps, _ = plan_progress(self.plan, self.store.executions(self.task_id))
+        return render_plan_note(self.plan, steps)
+
     def _rebuild(self, checkpoint: Checkpoint, budget: ContextBudget):
         """New sections from the checkpoint: system, state, request, the newest whole rounds."""
 
@@ -465,6 +615,7 @@ class TaskContext:
         # (seen in the 5.1 live run).
         options = [(keep, keep, 40), (1, 1, 40), (1, 0, 40), (1, 0, 10), (0, 0, 40), (0, 0, 10)]
         names = [schema["function"]["name"] for schema in self.sections.tools]
+        plan_note = self._plan_note()
         fitting = []
         for tail_rounds, keep_rounds, max_executions in options:
             groups = rounds[-tail_rounds:] if tail_rounds else []
@@ -474,6 +625,7 @@ class TaskContext:
                 state=render_state(checkpoint, request_follows=True, tool_names=names, include_executions=False),
                 progress=render_progress(checkpoint, names, max_executions),
                 documents=self.sections.documents, history=[], transcript=tail, refs=self.refs,
+                plan=plan_note,
             )
             pinned = self.manager.composer.pinned_tokens(sections, keep_rounds)
             if pinned <= budget.usable:
@@ -527,6 +679,11 @@ class TaskContext:
             elif message.get("role") == "tool" and message.get("tool_call_id") not in open_calls:
                 problems.append("a tool result in the new context lost its call")
                 break
+        if self.plan_record is not None:
+            if checkpoint.plan is None or checkpoint.plan.plan_id != self.plan_record.id:
+                problems.append("the checkpoint lost the task's plan")
+            if not sections.plan:
+                problems.append("the plan is missing from the new context")
         if fitted.report.prompt_tokens > budget.usable:
             problems.append("the new context does not fit")
         if fitted.messages[0].get("role") != "system" or checkpoint.task_id not in fitted.messages[0]["content"]:

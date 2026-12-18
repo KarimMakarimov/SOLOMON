@@ -48,13 +48,14 @@ def audit_records():
 
 @pytest.fixture(autouse=True)
 def context_without_servers(monkeypatch):
-    """Tests that use ``api`` count tokens with a fake and keep tasks in memory.
+    """Tests that use ``api`` count tokens with a fake, keep tasks in memory, plan nothing.
 
     Production counts come from llama-server (``/apply-template`` +
     ``/tokenize``) and tasks live in PostgreSQL; neither runs in unit and
     integration tests. Tests of those paths install their own collaborators.
     """
 
+    import dataclasses
     import sys
 
     api = sys.modules.get("api")
@@ -69,4 +70,7 @@ def context_without_servers(monkeypatch):
     monkeypatch.setattr(api, "TOKEN_COUNTER", counter)
     monkeypatch.setattr(api, "CONTEXT_STORE", store)
     monkeypatch.setattr(api, "TEMPORARY_CONTEXT_STORE", InMemoryContextStore())
+    # The planner (5.2) is a second model call per request; tests of the agent
+    # endpoints script only the agent's turns. Planner tests turn it on.
+    monkeypatch.setattr(api, "SETTINGS", dataclasses.replace(api.SETTINGS, planner=False))
     yield {"counter": counter, "store": store}
