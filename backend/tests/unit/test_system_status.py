@@ -426,3 +426,21 @@ def test_endpoint_needs_the_token_and_returns_the_report():
     response = api_client().get("/system/status")
     assert response.status_code == 200
     assert {c["id"] for c in response.json()["components"]} >= {"api", "model", "database", "runtime"}
+
+
+# ------------------------------------------------------------- context (5.1)
+
+def test_context_component_reports_the_last_turn_and_failures():
+    from system_status import context_component
+
+    quiet = context_component({"profile": "qwen3.5", "stats": {"compactions": 0}})
+    assert quiet.state == "ok" and quiet.summary.startswith("no model turn")
+
+    busy = context_component({"profile": "qwen3.5", "limit_tokens": 6000, "stats": {
+        "compactions": 2, "checkpoint_failures": 0, "restore_failures": 0,
+        "last_turn": {"prompt_tokens": 2100, "usable": 3696, "pressure": 0.57}}})
+    assert busy.state == "ok" and busy.summary == "last turn 2100 of 3696 tokens; 2 compaction(s) since start"
+    assert busy.details["last_turn"]["pressure"] == 0.57
+
+    failing = context_component({"stats": {"restore_failures": 1}})
+    assert failing.state == "warning" and "failed" in failing.summary

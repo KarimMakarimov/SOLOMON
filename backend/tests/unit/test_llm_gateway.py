@@ -16,6 +16,7 @@ import pytest
 
 import api
 from llm import ErrorCode, LLMError, LLMGateway, classify
+from llm.errors import overflow_details
 from tests.fakes.fake_llm import FakeChatClient, parse_sse, reply
 
 pytestmark = pytest.mark.unit
@@ -59,6 +60,28 @@ def test_classify(error, code, retryable):
     assert typed.message and "bug" not in typed.message  # causes stay in the log
 
 
+# The body llama-server b13326 sends for an oversized prompt (recorded 2026-12-18).
+LLAMA_OVERFLOW = {"error": {
+    "code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": 9000, "n_ctx": 8192,
+    "message": "request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it",
+}}
+
+
+def test_classify_reads_llama_servers_structured_overflow():
+    response = httpx.Response(400, request=REQUEST, json=LLAMA_OVERFLOW)
+    error = openai.BadRequestError("Error code: 400", response=response, body=LLAMA_OVERFLOW["error"])
+
+    assert overflow_details(error) == {"n_prompt_tokens": 9000, "n_ctx": 8192}
+    typed = classify(error)
+    assert typed.code is ErrorCode.CONTEXT_OVERFLOW
+    assert "9000" in typed.cause and "9000" not in typed.message
+
+
+def test_other_bad_requests_have_no_overflow_details():
+    assert overflow_details(status_error(400, "invalid tool schema")) is None
+    assert overflow_details(RuntimeError("x")) is None
+
+
 def test_classify_keeps_a_typed_error():
     error = LLMError(ErrorCode.MODEL_BUSY)
     assert classify(error) is error
@@ -70,6 +93,8 @@ def test_http_statuses():
         ErrorCode.MODEL_BUSY: 503,
         ErrorCode.MODEL_TIMEOUT: 504,
         ErrorCode.CONTEXT_OVERFLOW: 413,
+        ErrorCode.CONTEXT_CHECKPOINT_FAILED: 500,
+        ErrorCode.CONTEXT_RESTORE_FAILED: 500,
         ErrorCode.MODEL_ERROR: 502,
         ErrorCode.INTERNAL_ERROR: 500,
     }

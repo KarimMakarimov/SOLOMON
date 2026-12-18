@@ -44,3 +44,29 @@ def audit_records():
     previous = audit.configure(sink)
     yield sink
     audit.configure(previous)
+
+
+@pytest.fixture(autouse=True)
+def context_without_servers(monkeypatch):
+    """Tests that use ``api`` count tokens with a fake and keep tasks in memory.
+
+    Production counts come from llama-server (``/apply-template`` +
+    ``/tokenize``) and tasks live in PostgreSQL; neither runs in unit and
+    integration tests. Tests of those paths install their own collaborators.
+    """
+
+    import sys
+
+    api = sys.modules.get("api")
+    if api is None:
+        yield None
+        return
+    from context import InMemoryContextStore
+    from tests.fakes.fake_tokens import FakeTokenCounter
+
+    counter = FakeTokenCounter()
+    store = InMemoryContextStore()
+    monkeypatch.setattr(api, "TOKEN_COUNTER", counter)
+    monkeypatch.setattr(api, "CONTEXT_STORE", store)
+    monkeypatch.setattr(api, "TEMPORARY_CONTEXT_STORE", InMemoryContextStore())
+    yield {"counter": counter, "store": store}

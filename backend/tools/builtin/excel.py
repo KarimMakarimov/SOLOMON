@@ -22,16 +22,19 @@ from tools.spec import RiskLevel, ToolSpec
 #   declared as a permission so later policy can restrict it.
 _EXCEL_POLICY: dict[str, dict] = {
     "create_excel_workbook": {
+        "idempotent": False,  # every call creates a new workbook
         "risk_level": RiskLevel.LOW,
         "permissions": frozenset({"storage.generated.write"}),
         "timeout_s": 60.0,
     },
     "read_excel_workbook": {
+        "idempotent": True,  # read only
         "risk_level": RiskLevel.LOW,
         "permissions": frozenset({"storage.generated.read"}),
         "timeout_s": 30.0,
     },
     "validate_excel_workbook": {
+        "idempotent": True,  # recalculating again gives the same verified copy
         "risk_level": RiskLevel.LOW,
         "permissions": frozenset({
             "storage.generated.read",

@@ -64,14 +64,21 @@ ADR-001 — canonical model: **decided 2026-12-17**, GPT-OSS-20B (benchmark done
 
 ## Phase 5 — Agent orchestrator
 
+Numbered as in master prompt v2.1 (owner decision D4, 2026-12-18). The former items "sampling profiles" and "split `api.py` / `main.dart`" are kept as 5.10 and 5.11.
+
 | Task | Description | Acceptance criteria | Debt |
 |---|---|---|---|
-| 5.1 | Context Manager: token counting via llama-server `/tokenize`, budget allocation, history truncation. | No request exceeds ctx; overflow returns `CONTEXT_OVERFLOW` instead of 502. | TD-04 |
-| 5.2 | Task state persistence (`task_runs`, `task_steps`, `tool_calls`); persist tool calls/results. | Reloaded conversation retains tool evidence (e.g., `workbook_id`). | TD-05 |
-| 5.3 | Budgets (rounds, tool calls, wall time, tokens) as configuration; partial-result reporting. | Budget exhaustion tests. | — |
-| 5.4 | Planner for multi-step tasks; step verification and bounded retry for `retryable` errors. | Eval scenarios with 3+ steps succeed; no infinite loops. | — |
-| 5.5 | Sampling profiles chosen by evaluation. | Measured tool-call accuracy recorded. | TD-16 |
-| 5.6 | Split `api.py` into routers/modules; split `main.dart` into api/models/screens/widgets. | No behaviour change; tests pass. | TD-17 |
+| 5.1 ✅ | *(Done 2026-12-18: package `backend/context/` — exact token counts from llama-server `/apply-template` + `/tokenize` (equal to `usage.prompt_tokens`, verified live), budget `min(n_ctx, SOLOMON_CONTEXT_LIMIT_TOKENS) − output reserve − safety`, explicit `max_tokens` per turn, prioritised composition with ledger references for old tool results, compaction at round boundaries into validated PostgreSQL checkpoints (schema v1), logical handoff without restarting llama-server and with programmatic restoration checks, execution ledger (`tool_executions`) that never repeats a completed or unknown side effect, start-up recovery of interrupted tasks; working model Qwen3.5-4B Q4_K_M with thinking off, `-c 32768 -np <LLM concurrency>` (owner decisions D1–D5); verified live with tasks crossing a 6 000 and an 8 192 token limit and a killed API.)* Context Manager. | No request exceeds the context; overflow returns `CONTEXT_OVERFLOW`; a task crosses the context boundary without losing or repeating work. | TD-04, TD-05 |
+| 5.2 | Planner: multi-step plans with dependencies and acceptance criteria per step (extends `tasks`). | Eval scenarios with 3+ steps succeed; no infinite loops. | — |
+| 5.3 | Agent registry: agents with their own instructions, tool sets and budgets. | Each agent sees only its tools; tests per agent. | — |
+| 5.4 | Tool router: tool selection per step and agent; tool schemas only for the allowed tools (saves context). | Fewer schema tokens per turn; routing tests. | — |
+| 5.5 | Task state: steps, artifacts and approvals as first-class records (`task_steps`, artifact table) on top of 5.1's `tasks` / `tool_executions`. | Reloaded conversation retains tool evidence (e.g. `workbook_id`); steps survive restarts. | TD-05 (rest) |
+| 5.6 | Budgets (rounds, tool calls, wall time, tokens) as configuration; partial-result reporting; `BUDGET_EXHAUSTED`. | Budget exhaustion tests. | TD-15 |
+| 5.7 | Recovery and retry: bounded retry of `retryable` errors, verification of unknown outcomes, resumption of interrupted tasks. | Interrupted task resumes without duplicate side effects. | TD-26 |
+| 5.8 | Orchestrator loop: plan → route → execute → verify → checkpoint, replacing the single-request loop. | End-to-end multi-step tasks; golden tests. | — |
+| 5.9 | Verification: step results checked against acceptance criteria (tool evidence, not model claims). | Claims without evidence are rejected in tests. | — |
+| 5.10 | Sampling profiles chosen by evaluation (5.1 added model profiles; sampling is still 0.7). | Measured tool-call accuracy recorded. | TD-16 |
+| 5.11 | Split `api.py` into routers/modules; split `main.dart` into api/models/screens/widgets. | No behaviour change; tests pass. | TD-17 |
 
 ## Phase 6 — Internet intelligence engine
 

@@ -55,6 +55,7 @@ def make_settings(tmp_path: Path, **overrides) -> SimpleNamespace:
         llama_dir=llama_dir, llama_server=server, model_path=model,
         llama_host="127.0.0.1", llama_port=free_port(), api_host="127.0.0.1", api_port=free_port(),
         storage_root=tmp_path / "storage", log_dir=tmp_path / "logs",
+        llama_context=32768, llm_concurrency=1,
         api_token_file=tmp_path / "run" / "api-token",
         llama_api_key_file=tmp_path / "run" / "solomon" / "llama-api-key",
     )
@@ -234,8 +235,17 @@ def test_llama_command_reads_the_key_from_a_file_and_refuses_browsers(tmp_path):
     assert command[command.index("--cors-origins") + 1] == "localhost"
     assert "--no-webui" in command
     assert "--api-key" not in command  # a key on the command line is visible to every user in ps
-    # The model parameters are unchanged (ADR-001).
-    assert command[3:7] == ["--fit", "on", "-c", "8192"]
+    assert command[3:5] == ["--fit", "on"]
+
+
+@pytest.mark.parametrize(("concurrency", "context", "total"), [(1, 32768, "32768"), (2, 16384, "32768")])
+def test_llama_command_gives_every_model_turn_its_own_slot(tmp_path, concurrency, context, total):
+    # Roadmap 5.1: -np equals the gateway's concurrency and -c is the context
+    # per slot times the slots, so each turn has the whole configured context.
+    command = make_config(tmp_path, llm_concurrency=concurrency, llama_context=context).llama_command
+
+    assert command[command.index("-c") + 1] == total
+    assert command[command.index("-np") + 1] == str(concurrency)
 
 
 def test_start_issues_a_private_key_the_probes_use_and_shutdown_removes_it(tmp_path, fake_server):

@@ -78,20 +78,20 @@ def saved(monkeypatch):
 
 @pytest.fixture
 def tool_calls(monkeypatch):
-    """Record each ``execute_tool_call`` invocation, then run the real tool."""
+    """Record each tool execution (``execute_tool_result``), then run the real tool."""
 
     calls: list[dict] = []
-    original = api.execute_tool_call
+    original = api.execute_tool_result
 
-    def _spy(tool_call, call_id=None):
+    def _spy(tool_call, call_id=None, approval=None):
         calls.append({
             "name": tool_call["function"]["name"],
             "arguments": tool_call["function"]["arguments"],
             "call_id": call_id,
         })
-        return original(tool_call, call_id=call_id)
+        return original(tool_call, call_id=call_id, approval=approval)
 
-    monkeypatch.setattr(api, "execute_tool_call", _spy)
+    monkeypatch.setattr(api, "execute_tool_result", _spy)
     return calls
 
 
@@ -183,12 +183,20 @@ def test_request_arguments_and_system_prompt(install, saved, streaming):
 
     (request,) = fake.requests
     assert request.stream is streaming
+    # Roadmap 5.1: every turn has an explicit max_tokens (all room left in the
+    # context, never less than the profile's reserve) and the profile's
+    # template switches (Qwen3.5: thinking off).
+    prompt = api.TOKEN_COUNTER.count_prompt(request.messages, api.TOOLS)
     assert request.kwargs == {
         "model": api.MODEL_NAME,
         "tools": api.TOOLS,
         "tool_choice": "auto",
         "temperature": 0.7,
+        "max_tokens": api.TOKEN_COUNTER.n_ctx - prompt - api.SETTINGS.context_safety_tokens,
+        **({"extra_body": api.MODEL_PROFILE.extra_body()} if api.MODEL_PROFILE.extra_body() else {}),
     }
+    if api.MODEL_PROFILE.name == "qwen3.5":
+        assert request.kwargs["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
     assert request.messages == [api.SYSTEM_MESSAGE, *HISTORY]
 
 
@@ -928,3 +936,32 @@ def test_both_entry_points_produce_identical_final_text(install, saved, tool_cal
     assert text_of(events) == blocking_text
     assert events[-1] == DONE
     assert [r.messages for r in streaming.requests] == [r.messages for r in blocking.requests]
+
+
+# ---------------------------------------------------------------------------
+# Context Manager through the API (roadmap 5.1)
+# ---------------------------------------------------------------------------
+
+
+def test_long_stream_reports_compaction_and_keeps_going(install, saved, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(api, "SETTINGS", replace(api.SETTINGS, context_limit_tokens=7000,
+                                                 context_model_summary=False))
+    turns = [tool_turn(call("calculate_average", {"values": list(range(i, i + 80))}, id=f"avg{i}"))
+             for i in range(12)]
+    fake = install(*turns, reply("All done."))
+
+    events = stream_persistent()
+
+    compacted = [e for e in events if e.get("status") == "context_compacted"]
+    assert compacted and compacted[0]["tokens_after"] < compacted[0]["tokens_before"]
+    assert compacted[0]["message"] == "Context compacted; continuing from the saved task state"
+    assert events[-2:] == [COMPLETE, DONE]
+    assert text_of(events) == "All done."
+    fake.assert_finished()
+    usable = 7000 - api.MODEL_PROFILE.reserve_output_tokens - api.SETTINGS.context_safety_tokens
+    assert all(api.TOKEN_COUNTER.count_prompt(r.messages, api.TOOLS) <= usable for r in fake.requests)
+    store = api.CONTEXT_STORE
+    (task,) = [t for t in store._tasks.values()]
+    assert task.conversation_id == CONVERSATION_ID and task.status == "completed"

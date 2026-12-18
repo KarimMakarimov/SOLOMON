@@ -6,6 +6,8 @@ import logging
 import subprocess
 from pathlib import Path
 
+import re
+
 import pytest
 
 import settings
@@ -22,7 +24,7 @@ def test_defaults_match_the_values_used_before_task_3_1():
     assert s.llama_port == 8080
     assert s.llama_dir == Path.home() / "Projects" / "llama.cpp"
     assert s.llama_server == Path.home() / "Projects" / "llama.cpp" / "build" / "bin" / "llama-server"
-    assert s.model_path == PROJECT_ROOT / "models" / "gpt-oss-20b-MXFP4.gguf"
+    assert s.model_path == PROJECT_ROOT / "models" / "Qwen3.5-4B-Q4_K_M.gguf"
     assert s.model_base_url == "http://127.0.0.1:8080/v1"
     assert s.model_name == "local-model"
     assert s.api_host == "127.0.0.1"
@@ -238,3 +240,33 @@ def test_approval_timeout_default_and_bounds():
         with pytest.raises(SettingsError):
             load_settings({"SOLOMON_APPROVAL_TIMEOUT_S": bad})
     assert load_settings({}).to_environment()["SOLOMON_APPROVAL_TIMEOUT_S"] == "120"
+
+
+# ------------------------------------------------------- context manager (5.1)
+
+def test_context_defaults():
+    s = load_settings({})
+    assert (s.llama_context, s.context_limit_tokens, s.context_reserve_tokens) == (32768, 0, 0)
+    assert (s.context_safety_tokens, s.context_compact_percent) == (256, 75)
+    assert (s.context_keep_tool_rounds, s.context_elide_tool_tokens, s.checkpoint_retention) == (2, 300, 5)
+
+
+def test_context_settings_are_read_and_passed_to_children():
+    s = load_settings({"SOLOMON_CONTEXT_LIMIT_TOKENS": "6000", "SOLOMON_CONTEXT_COMPACT_PERCENT": "60",
+                       "SOLOMON_LLAMA_CONTEXT": "16384"})
+    assert (s.context_limit_tokens, s.context_compact_percent, s.llama_context) == (6000, 60, 16384)
+    assert s.to_environment()["SOLOMON_CONTEXT_LIMIT_TOKENS"] == "6000"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "message"),
+    [
+        ("SOLOMON_CONTEXT_LIMIT_TOKENS", "1000", "0 (use the model server's context) or at least 2048"),
+        ("SOLOMON_CONTEXT_COMPACT_PERCENT", "99", "between 30 and 95"),
+        ("SOLOMON_LLAMA_CONTEXT", "512", "between 2048 and 262144"),
+        ("SOLOMON_CHECKPOINT_RETENTION", "0", "between 1 and 100"),
+    ],
+)
+def test_invalid_context_settings(variable, value, message):
+    with pytest.raises(SettingsError, match=re.escape(message)):
+        load_settings({variable: value})

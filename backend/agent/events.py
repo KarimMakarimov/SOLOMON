@@ -97,6 +97,21 @@ class RoundFinished:
 
 
 @dataclass(frozen=True)
+class ContextCompacted:
+    """The context was compacted at a round boundary and handed off (roadmap 5.1).
+
+    The task continues in a new logical context built from a validated
+    checkpoint; ``prompt_tokens`` is the new context's exact size.
+    """
+
+    round: int
+    checkpoint_id: str
+    sequence: int
+    tokens_before: int
+    prompt_tokens: int
+
+
+@dataclass(frozen=True)
 class AgentFinished:
     """The final answer: every ``TextDelta`` of the run, joined."""
 
@@ -113,5 +128,6 @@ AgentEvent = Union[
     ApprovalResolved,
     ToolFinished,
     RoundFinished,
+    ContextCompacted,
     AgentFinished,
 ]

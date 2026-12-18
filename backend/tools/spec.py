@@ -57,6 +57,10 @@ class ToolSpec:
     to the model and enforced by the executor before the handler runs.
     ``timeout_s`` is the execution budget enforced by the executor; it
     includes time spent waiting for a free worker.
+    ``idempotent`` (roadmap 5.1) says that running the same call twice has the
+    same effect as running it once (pure calculations, reads). It defaults to
+    ``False``: the execution ledger never repeats such a call whose outcome is
+    unknown, and returns the recorded result of a completed identical call.
     """
 
     name: str
@@ -66,6 +70,7 @@ class ToolSpec:
     risk_level: RiskLevel
     permissions: frozenset[str] = field(default_factory=frozenset)
     timeout_s: float = 30.0
+    idempotent: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not TOOL_NAME_PATTERN.fullmatch(self.name):
@@ -80,6 +85,8 @@ class ToolSpec:
             raise ValueError(f"Tool {self.name!r} must declare a RiskLevel.")
         if not isinstance(self.timeout_s, (int, float)) or self.timeout_s <= 0:
             raise ValueError(f"Tool {self.name!r} timeout_s must be positive.")
+        if not isinstance(self.idempotent, bool):
+            raise ValueError(f"Tool {self.name!r} idempotent must be a bool.")
         # Normalise permissions so callers may pass any iterable of strings.
         object.__setattr__(self, "permissions", frozenset(self.permissions))
 

@@ -341,6 +341,31 @@ def security_component(*, policy: dict[str, Any], pending_approvals: int | None,
     return component
 
 
+def context_component(context: dict[str, Any]) -> Component:
+    """Context Manager (roadmap 5.1): budget, last turn, compactions and failures."""
+
+    stats = context.get("stats") or {}
+    last = stats.get("last_turn") or {}
+    details = {key: context.get(key) for key in ("profile", "limit_tokens", "reserve_tokens", "compact_percent")}
+    details.update({key: stats.get(key) for key in (
+        "tasks", "compactions", "checkpoint_failures", "restore_failures", "recovered_tasks")})
+    if last:
+        details["last_turn"] = {key: last.get(key) for key in (
+            "prompt_tokens", "usable", "compact_at", "max_tokens", "pressure", "elided", "history_dropped")}
+    component = Component("context", "Context", details=details)
+    failures = (stats.get("checkpoint_failures") or 0) + (stats.get("restore_failures") or 0)
+    compactions = stats.get("compactions") or 0
+    if failures:
+        component.state = "warning"
+        component.summary = f"{failures} compaction(s) failed since start; tasks kept their current context or stopped"
+    elif last:
+        component.summary = (f"last turn {last.get('prompt_tokens')} of {last.get('usable')} tokens; "
+                             f"{compactions} compaction(s) since start")
+    else:
+        component.summary = f"no model turn since start; {compactions} compaction(s)"
+    return component
+
+
 def read_runtime_state(path: Path) -> dict[str, Any] | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -384,7 +409,8 @@ def runtime_component(state: dict[str, Any] | None) -> Component:
 def collect(settings, *, version: str, started_at: float, gateway, connect, pool_stats, migration_status,
             policy: dict[str, Any], audit_sink: Any, token_active: bool, consistency: dict | None,
             gpu: Callable[[], dict | None], get=http_json, meminfo=read_meminfo,
-            disk_usage=shutil.disk_usage, clock: Callable[[], float] = time.time) -> dict[str, Any]:
+            disk_usage=shutil.disk_usage, clock: Callable[[], float] = time.time,
+            context: dict[str, Any] | None = None) -> dict[str, Any]:
     now = clock()
     runtime_state = read_runtime_state(Path(settings.api_token_file).parent / RUNTIME_STATUS_FILE)
     runtime = runtime_component(runtime_state)
@@ -404,6 +430,8 @@ def collect(settings, *, version: str, started_at: float, gateway, connect, pool
                            token_active=token_active),
         runtime,
     ]
+    if context is not None:
+        components.insert(2, context_component(context))
     return {
         "status": overall(components),
         "checked_at": _iso(now),

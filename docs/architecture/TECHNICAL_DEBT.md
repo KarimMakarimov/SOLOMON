@@ -18,8 +18,8 @@
 | TD-01 | No unified tool registry / executor — **resolved in 2.1** | S1 | Tools | 2 |
 | TD-02 | Tool execution has no timeouts, risk levels, permissions or audit log — **resolved in 2.1–3.5** (killing hung handlers remains, see 2.2 note) | S1 | Tools / Security | 2–3 |
 | TD-03 | Duplicated agent loops — **resolved in 2.3** | S1 | Agent | 2, 5 |
-| TD-04 | No context-window budgeting | S1 | Agent / LLM | 5 |
-| TD-05 | Tool calls and results are not persisted | S2 | Agent / DB | 5, 7 |
+| TD-04 | No context-window budgeting — **resolved in 5.1** | S1 | Agent / LLM | ✅ 5 |
+| TD-05 | Tool calls and results are not persisted — **ledger in 5.1** (`tool_executions`); reloaded chats still show only final text | S2 | Agent / DB | 5.5, 7 |
 | TD-06 | No dependency manifest and no test framework — **resolved in 2.1** (no CI yet) | S1 | Build / QA | 2 |
 | TD-07 | Model configuration diverges from documentation — **resolved** (ADR-001) | S1 | Runtime | 4 |
 | TD-08 | Configuration scattered and hard-coded — **backend and launcher resolved in 3.1** (Flutter base URL pending) | S2 | Config | 2–4 |
@@ -41,6 +41,9 @@
 | TD-24 | Excel tools let semantically wrong formulas pass validation — **resolved in 2.6** | S1 | Excel / Agent | 2–5 |
 | TD-25 | llama-server runs without API key and with permissive CORS — **resolved** (per-start key from the Runtime Manager) | S2 | Security / Runtime | ✅ 4 |
 | TD-26 | Approval wait does not notice client disconnects; model may re-ask after a denial | S3 | Agent / UX | 3–4 |
+| TD-27 | Card-number redaction matches hyphen-joined digit groups of UUIDs | S3 | Security / Observability | 5 |
+| TD-28 | Qwen3.5-4B sometimes answers without calling the requested tools | S2 | Agent / Model | 5.9, 5.10 |
+| TD-29 | Fixed prompt floor (system + all tool schemas) is large for small context limits | S3 | Agent / LLM | 5.4 |
 
 ---
 
@@ -84,11 +87,15 @@
 - **Suspected:** overflow surfaces as a generic 502 / SSE `error`.
 - **Fix:** token estimation (llama-server `/tokenize` or heuristic), budget allocation (system + tools + documents + history), history truncation/summarisation, explicit user-facing error.
 
+> **Resolution (2026-12-18, task 5.1):** `backend/context/`. Counts are exact: llama-server renders the request with the GGUF's own template (`/apply-template`, tools and `chat_template_kwargs` included) and tokenizes it (`/tokenize`); in the model assessment and in a `requires_llm` test the count equals the server's `usage.prompt_tokens`. Budget = `min(n_ctx per slot, SOLOMON_CONTEXT_LIMIT_TOKENS)` − output reserve (model profile) − 256; every turn sends `max_tokens`. The composer keeps system, tools, request and whole call/result pairs, shortens older tool results to ledger references, caps documents at 35 % and keeps the newest history that fits (the history query now offers 200 messages instead of a fixed 20). A pinned part that does not fit is refused before the model is called; a server overflow is read from llama-server's structured `exceed_context_size_error`; both are `CONTEXT_OVERFLOW` (413). Long tasks are compacted into checkpoints and handed off (see `CONTEXT_MANAGER.md`).
+
 ### TD-05 — Tool calls and results not persisted (S2)
 - **Where:** `save_exchange()` `api.py:488`; `messages.role` CHECK excludes `tool`.
 - **Verified:** only user text and final assistant text are stored.
 - **Impact:** after reloading a conversation the model loses `workbook_id`s and evidence; tool activity cannot be audited or replayed.
 - **Fix:** `task_runs` / `tool_calls` tables (Phase 5/7); keep `messages` for display.
+
+> **Status after 5.1 (2026-12-18):** every tool call of a saved chat is recorded in `tool_executions` before it runs (redacted argument preview, digest, result ≤ 256 KiB, outcome) under a `tasks` row; temporary chats keep theirs in memory only. Remaining: the reloaded conversation shown to the model still contains only user and final assistant text (5.5 adds steps and artifacts as records the next request can see).
 
 ### TD-06 — No dependency manifest and no test framework (S1)
 - **Verified:** no `requirements.txt`, `pyproject.toml`, lock file, pytest, or CI. Tests are executable scripts run with `python -m tests.<name>`.
@@ -226,6 +233,19 @@
 - **Verified (e2e 2026-12-17, GPT-OSS-20B):** the SSE generator blocks in a worker thread while waiting; a client that disconnects is noticed only when the wait ends, so the request becomes `expired` after `SOLOMON_APPROVAL_TIMEOUT_S` instead of `cancelled`, and the thread stays busy until then (the tool does not run and the model is not called again). After a denial the model once repeated the identical call, so the user was asked twice in one reply.
 - **Impact:** a busy thread per abandoned approval (bounded by the timeout); repeated dialogs.
 - **Fix options:** async streaming with disconnect polling during the wait; within one run, refuse an identical call (same tool and argument digest) that the user already denied without asking again, and/or phrase the denial so the model does not retry.
+
+### TD-27 — Card-number redaction matches hyphen-joined digit groups of UUIDs (S3)
+- **Verified (2026-12-18, 5.1 tests):** `security.redaction.redact_text("45390156-0000-0000-0000-000000000000")` returns `45390156-0000-0000-[REDACTED]`: the card pattern allows `-` between digits and about one random UUID in ten has a Luhn-valid digit run.
+- **Impact:** audit records and ledger previews can lose part of a workbook id; the checkpoint secret scan rejected valid checkpoints (fixed in 5.1 by removing SOLOMON's own identifiers before the scan).
+- **Fix:** do not treat a match inside a UUID or a hex digest as a card number in `redaction.py` (security-sensitive: needs its own tests).
+
+### TD-28 — Qwen3.5-4B sometimes answers without calling the requested tools (S2)
+- **Verified (2026-12-18, 5.1 live runs, temperature 0.7, thinking off):** in 2 of 14 runs of the e2e request the model computed eight or twelve averages itself on the first turn (two values wrong) instead of calling `calculate_average`; once it built a workbook from invented rows. In none of these cases was a context handoff involved. The assessment had already scored the 4B model lower on tool discipline than GPT-OSS-20B and Qwen3.5-9B.
+- **Fix:** step verification against tool evidence (5.9), sampling profile by evaluation (5.10, TD-16); re-assess Qwen3.5-4B Q8_0 or a VRAM-fitting Qwen3.5-9B quant (needs a download approval).
+
+### TD-29 — Fixed prompt floor is large for small context limits (S3)
+- **Verified (2026-12-18):** with Qwen3.5 the six tool schemas cost 1 392 tokens; with the system prompt, the request and the task state the context after a handoff is ≈ 3 000 tokens. With `SOLOMON_CONTEXT_LIMIT_TOKENS=6000` (usable 3 696) a large `create_excel_workbook` call can no longer fit and the task stops with `CONTEXT_OVERFLOW` (correct, but early). The default (32 768) leaves ample room.
+- **Fix:** send only the tools a step needs (tool router, 5.4).
 
 ---
 

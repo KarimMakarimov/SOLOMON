@@ -17,7 +17,7 @@ read by ``database.py``; they are not part of this module.
 | ``llama_port`` | ``SOLOMON_LLAMA_PORT`` | ``8080`` |
 | ``llama_dir`` | ``SOLOMON_LLAMA_DIR`` | ``~/Projects/llama.cpp`` |
 | ``llama_api_key_file`` | ``SOLOMON_LLAMA_API_KEY_FILE`` | ``$XDG_RUNTIME_DIR/solomon/llama-api-key``, else ``~/.local/state/solomon/llama-api-key`` |
-| ``model_path`` | ``SOLOMON_MODEL_PATH`` | ``<root>/models/gpt-oss-20b-MXFP4.gguf`` |
+| ``model_path`` | ``SOLOMON_MODEL_PATH`` | ``<root>/models/Qwen3.5-4B-Q4_K_M.gguf`` (model decision 2026-12-18; GPT-OSS-20B stays installed as the baseline) |
 | ``model_base_url`` | ``SOLOMON_MODEL_BASE_URL`` | ``http://<llama_host>:<llama_port>/v1`` |
 | ``model_name`` | ``SOLOMON_MODEL_NAME`` | ``local-model`` |
 | ``api_host`` | ``SOLOMON_API_HOST`` | ``127.0.0.1`` |
@@ -38,6 +38,20 @@ read by ``database.py``; they are not part of this module.
 | ``db_pool_timeout_s`` | ``SOLOMON_DB_POOL_TIMEOUT_S`` | ``10`` (wait for a free connection) |
 | ``llm_concurrency`` | ``SOLOMON_LLM_CONCURRENCY`` | ``1`` (model turns at a time, 1–8; roadmap 4.4) |
 | ``llm_queue_timeout_s`` | ``SOLOMON_LLM_QUEUE_TIMEOUT_S`` | ``120`` (wait for the model, then ``MODEL_BUSY``) |
+| ``llama_context`` | ``SOLOMON_LLAMA_CONTEXT`` | ``32768`` (llama-server ``-c``; per slot, one slot per allowed model turn) |
+
+Context Manager (roadmap 5.1; see ``context/``):
+
+| Setting | Variable | Default |
+|---|---|---|
+| ``context_limit_tokens`` | ``SOLOMON_CONTEXT_LIMIT_TOKENS`` | ``0`` = the server's ``n_ctx``; a smaller value caps it (tests, e2e) |
+| ``context_reserve_tokens`` | ``SOLOMON_CONTEXT_RESERVE_TOKENS`` | ``0`` = the model profile's output reserve |
+| ``context_safety_tokens`` | ``SOLOMON_CONTEXT_SAFETY_TOKENS`` | ``256`` |
+| ``context_compact_percent`` | ``SOLOMON_CONTEXT_COMPACT_PERCENT`` | ``75`` (compact at this share of the usable budget) |
+| ``context_keep_tool_rounds`` | ``SOLOMON_CONTEXT_KEEP_TOOL_ROUNDS`` | ``2`` (latest rounds whose tool results are never elided) |
+| ``context_elide_tool_tokens`` | ``SOLOMON_CONTEXT_ELIDE_TOOL_TOKENS`` | ``300`` (older tool results above this size become references) |
+| ``checkpoint_retention`` | ``SOLOMON_CHECKPOINT_RETENTION`` | ``5`` (checkpoints kept per finished task) |
+| ``context_model_summary`` | ``SOLOMON_CONTEXT_MODEL_SUMMARY`` | ``on``: at a handoff the model also summarises the conversation leaving the context (untrusted, optional; ``off`` = deterministic checkpoints only) |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
 
@@ -74,6 +88,9 @@ DOTENV_PATH = BACKEND_DIR / ".env"
 
 PREFIX = "SOLOMON_"
 
+# Working model since 2026-12-18 (docs/benchmarks/2026-12-18-model-selection-phase5.md).
+DEFAULT_MODEL_FILE = "Qwen3.5-4B-Q4_K_M.gguf"
+
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
@@ -109,6 +126,15 @@ class Settings:
     db_pool_timeout_s: int = 10
     llm_concurrency: int = 1
     llm_queue_timeout_s: int = 120
+    llama_context: int = 32768
+    context_limit_tokens: int = 0
+    context_reserve_tokens: int = 0
+    context_safety_tokens: int = 256
+    context_compact_percent: int = 75
+    context_keep_tool_rounds: int = 2
+    context_elide_tool_tokens: int = 300
+    checkpoint_retention: int = 5
+    context_model_summary: bool = True
     medium_risk_policy: str = "ask"
     high_risk_policy: str = "ask"
     deny_tools: tuple[str, ...] = ()
@@ -126,7 +152,10 @@ class Settings:
         environment = {}
         for field in fields(self):
             value = getattr(self, field.name)
-            text = ",".join(value) if isinstance(value, tuple) else str(value)
+            if isinstance(value, bool):
+                text = "on" if value else "off"
+            else:
+                text = ",".join(value) if isinstance(value, tuple) else str(value)
             environment[PREFIX + field.name.upper()] = text
         return environment
 
@@ -243,6 +272,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     storage_root = read.path("STORAGE_ROOT", PROJECT_ROOT / "storage")
     db_pool_min_size = read.integer("DB_POOL_MIN_SIZE", 1, minimum=1, maximum=50)
     db_pool_max_size = read.integer("DB_POOL_MAX_SIZE", max(10, db_pool_min_size), minimum=1, maximum=100)
+    context_limit_tokens = read.integer("CONTEXT_LIMIT_TOKENS", 0, minimum=0, maximum=1048576)
+    if 0 < context_limit_tokens < 2048:
+        raise SettingsError(
+            f"SOLOMON_CONTEXT_LIMIT_TOKENS must be 0 (use the model server's context) or at least 2048, "
+            f"got {context_limit_tokens}."
+        )
     if db_pool_max_size < db_pool_min_size:
         raise SettingsError(
             f"SOLOMON_DB_POOL_MAX_SIZE ({db_pool_max_size}) must be at least "
@@ -254,7 +289,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         llama_port=llama_port,
         llama_dir=read.path("LLAMA_DIR", Path.home() / "Projects" / "llama.cpp"),
         llama_api_key_file=read.path("LLAMA_API_KEY_FILE", default_llama_api_key_file(environ)),
-        model_path=read.path("MODEL_PATH", PROJECT_ROOT / "models" / "gpt-oss-20b-MXFP4.gguf"),
+        model_path=read.path("MODEL_PATH", PROJECT_ROOT / "models" / DEFAULT_MODEL_FILE),
         model_base_url=read.url(
             "MODEL_BASE_URL", f"http://{_url_host(llama_host)}:{llama_port}/v1"
         ),
@@ -281,6 +316,15 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         db_pool_timeout_s=read.integer("DB_POOL_TIMEOUT_S", 10, minimum=1, maximum=300),
         llm_concurrency=read.integer("LLM_CONCURRENCY", 1, minimum=1, maximum=8),
         llm_queue_timeout_s=read.integer("LLM_QUEUE_TIMEOUT_S", 120, minimum=5, maximum=3600),
+        llama_context=read.integer("LLAMA_CONTEXT", 32768, minimum=2048, maximum=262144),
+        context_limit_tokens=context_limit_tokens,
+        context_reserve_tokens=read.integer("CONTEXT_RESERVE_TOKENS", 0, minimum=0, maximum=65536),
+        context_safety_tokens=read.integer("CONTEXT_SAFETY_TOKENS", 256, minimum=0, maximum=8192),
+        context_compact_percent=read.integer("CONTEXT_COMPACT_PERCENT", 75, minimum=30, maximum=95),
+        context_keep_tool_rounds=read.integer("CONTEXT_KEEP_TOOL_ROUNDS", 2, minimum=0, maximum=25),
+        context_elide_tool_tokens=read.integer("CONTEXT_ELIDE_TOOL_TOKENS", 300, minimum=50, maximum=100000),
+        checkpoint_retention=read.integer("CHECKPOINT_RETENTION", 5, minimum=1, maximum=100),
+        context_model_summary=read.choice("CONTEXT_MODEL_SUMMARY", "on", ("on", "off")) == "on",
         medium_risk_policy=read.choice("MEDIUM_RISK_POLICY", "ask", ("allow", "ask", "deny")),
         high_risk_policy=read.choice("HIGH_RISK_POLICY", "ask", ("ask", "deny")),
         deny_tools=read.names("DENY_TOOLS"),

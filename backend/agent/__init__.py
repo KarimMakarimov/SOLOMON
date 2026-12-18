@@ -9,6 +9,7 @@ from .events import (
     AgentFinished,
     ApprovalRequested,
     ApprovalResolved,
+    ContextCompacted,
     ModelWaiting,
     RoundFinished,
     RoundStarted,
@@ -16,7 +17,7 @@ from .events import (
     ToolFinished,
     ToolStarted,
 )
-from .loop import ROUND_LIMIT_REPLY, TOOL_LIMIT_ERROR, ApprovalBroker, EmptyModelResponse, run_agent
+from .loop import ROUND_LIMIT_REPLY, TOOL_LIMIT_ERROR, ApprovalBroker, EmptyModelResponse, RunContext, run_agent
 from .model import ChatModel, ModelSettings, ModelToolCall
 
 __all__ = [
@@ -26,6 +27,7 @@ __all__ = [
     "ApprovalRequested",
     "ApprovalResolved",
     "ChatModel",
+    "ContextCompacted",
     "EmptyModelResponse",
     "ModelSettings",
     "ModelWaiting",
@@ -33,6 +35,7 @@ __all__ = [
     "ROUND_LIMIT_REPLY",
     "RoundFinished",
     "RoundStarted",
+    "RunContext",
     "TOOL_LIMIT_ERROR",
     "TextDelta",
     "ToolFinished",

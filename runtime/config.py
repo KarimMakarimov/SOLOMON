@@ -18,9 +18,6 @@ ENV_FILE = BACKEND / ".env"
 CUDA_LIB = "/usr/local/cuda/lib64"
 CUDA_BIN = "/usr/local/cuda/bin"
 
-# Context size of the canonical model (ADR-001).
-LLAMA_CONTEXT = 8192
-
 
 def _load_backend_module(name: str, path: Path):
     """Load a stdlib-only backend file by path; the backend package is not importable here."""
@@ -56,9 +53,13 @@ class RuntimeConfig:
     @property
     def llama_command(self) -> list[str]:
         # GPU/CPU placement is left to llama.cpp's memory fitting (--fit, default
-        # on): all layers go to the GPU and the MoE expert weights that do not
-        # fit stay in system RAM. Fixed placements were benchmarked (ADR-001):
-        # --n-cpu-moe 24 is slower, --n-cpu-moe 14 runs out of VRAM.
+        # on): whatever does not fit in VRAM stays in system RAM (ADR-001; the
+        # 2026-12-18 working model, Qwen3.5-4B, fits entirely on the GPU).
+        #
+        # Context (roadmap 5.1): -c is per slot because -np equals the number
+        # of model turns the LLM Gateway allows at once; each turn owns a slot,
+        # so parallel turns cannot exhaust a shared KV cache mid-generation.
+        # The Context Manager reads the effective n_ctx from /props.
         #
         # Access (TD-25): the key comes from a 0600 file, never the command
         # line (other users see it in ps); every path but /health needs it.
@@ -67,7 +68,8 @@ class RuntimeConfig:
         s = self.settings
         return [
             str(s.llama_server), "-m", str(s.model_path), "--fit", "on",
-            "-c", str(LLAMA_CONTEXT), "--host", s.llama_host, "--port", str(s.llama_port),
+            "-c", str(s.llama_context * s.llm_concurrency), "-np", str(s.llm_concurrency),
+            "--host", s.llama_host, "--port", str(s.llama_port),
             "--api-key-file", str(s.llama_api_key_file), "--cors-origins", "localhost", "--no-webui",
         ]
 

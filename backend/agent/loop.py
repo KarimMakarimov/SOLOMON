@@ -26,7 +26,13 @@ Rules:
   (``ApprovalRequested``), the loop blocks until the broker returns the
   outcome (``ApprovalResolved``) and the outcome is passed to
   ``execute_tool(..., approval=outcome)``; a request still pending when the
-  consumer stops is cancelled.
+  consumer stops is cancelled;
+* with a ``context`` (roadmap 5.1, ``context.TaskContext``) every turn's
+  prompt and ``max_tokens`` come from ``context.prepare_turn``, tool calls
+  run through ``context.execute`` (the execution ledger), a call the ledger
+  already answered is not run or approved again, and after each round
+  ``context.round_finished`` may compact the context (``ContextCompacted``).
+  Without one the loop behaves as before.
 """
 
 from __future__ import annotations
@@ -79,6 +85,21 @@ class ApprovalBroker(Protocol):
     def cancel(self, ticket: Any) -> None: ...
 
 
+class RunContext(Protocol):
+    """Context Manager collaborator of one run (see ``context.TaskContext``)."""
+
+    def prepare_turn(self, messages: list[dict[str, Any]], round_number: int) -> tuple[list[dict[str, Any]], int]: ...
+
+    def turn_finished(self, round_number: int, finish_reason: str | None) -> None: ...
+
+    def recorded_result(self, tool_call: dict[str, Any], call_id: str, round_number: int) -> str | None: ...
+
+    def execute(self, tool_call: dict[str, Any], *, call_id: str, round_number: int, approval: Any = None) -> str: ...
+
+    def round_finished(self, messages: list[dict[str, Any]], round_number: int,
+                       tool_calls_used: int) -> list[AgentEvent]: ...
+
+
 class EmptyModelResponse(RuntimeError):
     """The model ended without tool calls and without answer text."""
 
@@ -91,12 +112,20 @@ def run_agent(
     max_rounds: int,
     max_tool_calls: int,
     approvals: ApprovalBroker | None = None,
+    context: RunContext | None = None,
 ) -> Generator[AgentEvent, None, None]:
     """Run the loop over ``messages`` (extended in place with the transcript).
 
     ``execute_tool(tool_call, call_id=...)`` receives an OpenAI-style tool call
     dict and returns the JSON string for the model.
     """
+
+    def run_tool(tool_call: dict[str, Any], call_id: str, round_number: int, approval: Any = None) -> str:
+        if context:
+            return context.execute(tool_call, call_id=call_id, round_number=round_number, approval=approval)
+        if approval is None:
+            return execute_tool(tool_call, call_id=call_id)
+        return execute_tool(tool_call, call_id=call_id, approval=approval)
 
     answer_parts: list[str] = []
     executed_tool_calls = 0
@@ -111,11 +140,16 @@ def run_agent(
 
             yield RoundStarted(round_number)
             logger.info("Starting agent round %s", round_number)
+            # Counted before a model slot is taken: counting needs none.
+            prompt, max_tokens = context.prepare_turn(messages, round_number) if context else (messages, None)
             reservation = model.reserve()
             if not reservation.ready:
                 yield ModelWaiting(round_number)
                 reservation.wait()
-            turn = model.open_turn(messages, reservation)
+            if max_tokens is None:
+                turn = model.open_turn(prompt, reservation)
+            else:
+                turn = model.open_turn(prompt, reservation, max_tokens=max_tokens)
             reservation = None  # the turn owns it now
 
             round_text: list[str] = []
@@ -127,7 +161,10 @@ def run_agent(
 
             turn.close()
             tool_calls = turn.tool_calls
+            finish_reason = getattr(turn, "finish_reason", None)
             turn = None
+            if context:
+                context.turn_finished(round_number, finish_reason)
 
             if not tool_calls:
                 if answer_round:
@@ -171,17 +208,23 @@ def run_agent(
             for call_id, call in calls:
                 yield ToolStarted(call_id, call.name, call.arguments, round_number)
 
+                tool_call = {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                recorded = (context.recorded_result(tool_call, call_id, round_number)
+                            if context and executed_tool_calls < max_tool_calls else None)
                 if executed_tool_calls >= max_tool_calls:
                     content = json.dumps({"ok": False, "error": TOOL_LIMIT_ERROR})
+                elif recorded is not None:
+                    # The ledger already holds this call's outcome: not run, not approved again.
+                    content = recorded
+                    executed_tool_calls += 1
                 else:
-                    tool_call = {
-                        "id": call_id,
-                        "type": "function",
-                        "function": {"name": call.name, "arguments": call.arguments},
-                    }
                     ticket = approvals.request(tool_call, call_id) if approvals else None
                     if ticket is None:
-                        content = execute_tool(tool_call, call_id=call_id)
+                        content = run_tool(tool_call, call_id, round_number)
                     else:
                         pending_ticket = ticket
                         yield ApprovalRequested(
@@ -203,7 +246,7 @@ def run_agent(
                             status=getattr(outcome.status, "value", outcome.status),
                             round=round_number,
                         )
-                        content = execute_tool(tool_call, call_id=call_id, approval=outcome)
+                        content = run_tool(tool_call, call_id, round_number, outcome)
                     executed_tool_calls += 1
 
                 messages.append({
@@ -220,6 +263,8 @@ def run_agent(
                 executed_tool_calls,
             )
             yield RoundFinished(round_number)
+            if context:
+                yield from context.round_finished(messages, round_number, executed_tool_calls)
 
         raise RuntimeError("Unexpected agent loop termination.")  # pragma: no cover
 

@@ -17,6 +17,10 @@ class ModelError implements Exception {
     'MODEL_TIMEOUT': 'The model took too long to answer.',
     'CONTEXT_OVERFLOW':
         'The conversation and selected documents are too long for the model. Start a new chat or select fewer documents.',
+    'CONTEXT_CHECKPOINT_FAILED':
+        "SOLOMON could not save the task's progress, so it stopped the task instead of continuing without it. Completed steps are kept.",
+    'CONTEXT_RESTORE_FAILED':
+        "SOLOMON could not restore the task's progress after compacting the context, so it stopped the task. Completed steps are kept.",
     'MODEL_ERROR': 'The model could not produce an answer.',
     'INTERNAL_ERROR': 'Something went wrong while preparing the answer.',
   };

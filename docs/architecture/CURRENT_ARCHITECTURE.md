@@ -38,10 +38,13 @@
 | File | Size | Used by code? |
 |---|---|---|
 | `Qwen3-8B-Q4_K_M.gguf` | 5.0 GB | No — used until 2026-12-17, kept for comparison |
-| `Qwen3.5-9B-Q4_K_M.gguf` | 5.8 GB | No (historical `logs/qwen35-server.log`) |
-| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | **Yes** — canonical model (ADR-001), `SOLOMON_MODEL_PATH` default; started by `runtime/config.py` |
+| `Qwen3.5-9B-Q4_K_M.gguf` | 5.8 GB | No — assessed 2026-12-18 (does not fit 6 GB VRAM at 32K) |
+| `Qwen3.5-4B-Q4_K_M.gguf` | 2.7 GB | **Yes** — working model since task 5.1 (owner decision D2, `docs/benchmarks/2026-12-18-model-selection-phase5.md`), `SOLOMON_MODEL_PATH` default, thinking off through its model profile |
+| `gpt-oss-20b-MXFP4.gguf` | 12.1 GB | No — canonical model of ADR-001 until 5.1; kept as baseline (not to be deleted without an accepted alternative) |
 
-### Model configuration (ADR-001, decided 2026-12-17)
+### Model configuration (ADR-001, decided 2026-12-17; model changed in 5.1)
+
+> **Since task 5.1 (2026-12-18):** the default model is Qwen3.5-4B Q4_K_M and llama-server runs with `--fit on -c <SOLOMON_LLAMA_CONTEXT × SOLOMON_LLM_CONCURRENCY> -np <SOLOMON_LLM_CONCURRENCY>` (default 32 768 tokens per slot, one slot); verified live: the whole model and a 32K context on the GPU. The table below is the state after ADR-001.
 
 The audit found the code running Qwen3-8B (`-ngl 28`) while the blueprint specified GPT-OSS-20B. The owner confirmed GPT-OSS-20B as the target; after benchmarking, `launcher.py` now runs:
 
@@ -113,7 +116,8 @@ Logs (task 4.3, owner decision): service output goes through the manager (pipe +
 |---|---|---|---|
 | `api.py` | ~790 | FastAPI app, system prompt, chat endpoints and the two agent adapters (`generate_reply`, `stream_model_response`), Excel download endpoint; uses `agent/` and `tools/` | Implemented |
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
-| `llm/` | ~230 | LLM Gateway (task 4.4): model-turn slots (`LLMGateway`) and typed model errors (`LLMError`, `classify`) | Tested |
+| `llm/` | ~300 | LLM Gateway (task 4.4): model-turn slots (`LLMGateway`) and typed model errors (`LLMError`, `classify`, structured llama-server overflow); model profiles (`profiles.py`, 5.1: output reserve, `chat_template_kwargs`, temperature) | Tested |
+| `context/` | ~2400 | Context Manager (task 5.1, `docs/architecture/CONTEXT_MANAGER.md`): exact token counts from llama-server, budget, prompt composition, execution ledger, checkpoints, logical handoff, recovery; PostgreSQL and in-memory stores | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables; stdlib only, also used by the Runtime Manager (`runtime/`) | Tested |
 | `security/` | ~1600 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6), per-start secret files for the API token and the model server key (`secret_file.py`, stdlib only, TD-25) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
@@ -150,8 +154,15 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_LOG_DIR` | `logs/` |
 | `SOLOMON_DB_POOL_MIN_SIZE` / `SOLOMON_DB_POOL_MAX_SIZE` / `SOLOMON_DB_POOL_TIMEOUT_S` | `1` / `10` / `10` s |
 | `SOLOMON_LLM_CONCURRENCY` / `SOLOMON_LLM_QUEUE_TIMEOUT_S` | `1` (1–8) / `120` s |
+| `SOLOMON_LLAMA_CONTEXT` | `32768` tokens per slot (2048–262144); llama-server gets `-c` = this × concurrency, `-np` = concurrency |
+| `SOLOMON_CONTEXT_LIMIT_TOKENS` | `0` = the model's context per slot; otherwise a lower cap (≥ 2048) |
+| `SOLOMON_CONTEXT_RESERVE_TOKENS` / `SOLOMON_CONTEXT_SAFETY_TOKENS` | `0` = the model profile's output reserve / `256` |
+| `SOLOMON_CONTEXT_COMPACT_PERCENT` | `75` (30–95) % of the usable budget |
+| `SOLOMON_CONTEXT_KEEP_TOOL_ROUNDS` / `SOLOMON_CONTEXT_ELIDE_TOOL_TOKENS` | `2` / `300` |
+| `SOLOMON_CHECKPOINT_RETENTION` | `5` checkpoints per finished task |
+| `SOLOMON_CONTEXT_MODEL_SUMMARY` | `on` (an optional, validated model summary of the dropped conversation) |
 
-The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`, ADR-001; access flags, TD-25) are in `runtime/config.py` (`RuntimeConfig.llama_command`). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
+The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on`, ADR-001; `-c`/`-np` from the settings, 5.1; access flags, TD-25) are in `runtime/config.py` (`RuntimeConfig.llama_command`). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
 
 ### 3.2 HTTP API
 
@@ -182,14 +193,16 @@ Access control (task 3.6, `security/api_access.py`, pure ASGI middleware, stream
 ### 3.3 Agent loop (`agent/`, adapters in `api.py`)
 
 ```
-request → load last 20 DB messages (or client-supplied history, max 20)
+request → task row (tasks) for a saved chat, in-memory task for a temporary one (5.1)
+        → load up to 200 DB messages (or client-supplied history, max 20)
         → optional document context (selected document_ids, max 5)
-        → [system prompt] + history; document excerpts appended to the last user message
-        → agent.run_agent(): up to 25 rounds (+1 round reserved for the answer):
-              chat.completions(tools=TOOLS, tool_choice="auto", temperature=0.7)
+        → agent.run_agent(..., context=TaskContext):
+              each round: TaskContext.prepare_turn → composed prompt that fits the token budget + max_tokens
+              chat.completions(tools=TOOLS, tool_choice="auto", profile temperature / chat_template_kwargs)
               no tool_calls → final answer
-              tool_calls    → execute each via api.execute_tool_call (cap 20 per request) → append role=tool messages
-        → save (user, assistant final text) to DB
+              tool_calls    → ledger: recorded side effect? replay : record "started" → execute → record result
+              round end     → compaction check → checkpoint + logical handoff if needed (SSE context_compacted)
+        → save (user, assistant final text) to DB; task completed / failed / cancelled
 ```
 
 One loop since task 2.3. Status: **Tested** (golden integration tests on a scripted fake LLM, `tests/integration/test_agent_loop.py`; e2e with GPT-OSS-20B).
@@ -210,8 +223,8 @@ Loop rules (identical for both endpoints):
 - Before 2.3 the non-streaming loop differed on these four points; the streaming behaviour was kept, with the empty-answer check tightened (approved 2026-12-17).
 
 - SSE event types (contract parsed by `frontend/lib/main.dart`): `{"token"}`, `agent_status` (`thinking` / `checking` / `complete`; added in 4.4: `waiting_for_model`), `tool_start`, `tool_result`, `error`, `{"done": true}`; added in 3.4: `approval_required` (`id`, `call_id`, `name`, `risk`, `reason`, `arguments` preview, `expires_in_s`, `round`) between `tool_start` and `tool_result`, and `approval_result` (`id`, `call_id`, `name`, `status` ∈ approved/denied/expired/cancelled).
-- Only the final assistant text is persisted; assistant tool-call messages and tool results are **not** stored.
-- No token counting or context budgeting.
+- Only the final assistant text is persisted in `messages`; every tool call and its result is recorded in `tool_executions` (5.1, TD-05 partly).
+- Token counting and context budgeting by the Context Manager (5.1); SSE `agent_status` `context_compacted` (`round`, `checkpoint_id`, `tokens_before`, `tokens_after`) after a handoff. `CONTEXT_OVERFLOW` comes from the pre-flight check or from llama-server's structured `exceed_context_size_error`; new codes `CONTEXT_CHECKPOINT_FAILED` / `CONTEXT_RESTORE_FAILED` (500).
 - Model errors are typed (task 4.4, `llm/errors.py`): HTTP `{"detail": message, "error": {"code", "message", "retryable"}}` with the code's status, SSE `{"type": "error", "error": message, "code", "message", "retryable"}` (`error` kept for older clients). Codes: `MODEL_UNAVAILABLE` 503 (connection refused or broken mid-answer, llama-server 503 while loading; `Retry-After: 30`), `MODEL_BUSY` 503 (no slot within the queue timeout; `Retry-After: 10`), `MODEL_TIMEOUT` 504, `CONTEXT_OVERFLOW` 413 (llama-server 400 about the context size; not retryable), `MODEL_ERROR` 502 (other model replies, empty answer), `INTERNAL_ERROR` 500 (not retryable). Messages are fixed texts; the cause goes to the log only.
 - LLM Gateway (task 4.4, owner decisions): one model turn at a time (`SOLOMON_LLM_CONCURRENCY`). The slot is held for one model turn, not for the whole answer, so approval waits and tool execution do not block another chat. A turn that finds no free slot sends `agent_status: waiting_for_model` and waits up to `SOLOMON_LLM_QUEUE_TIMEOUT_S`, then `MODEL_BUSY`. The slot is released on every path (answer, error, client disconnect). The OpenAI client connects with a 5 s timeout (model down is reported at once), reads up to 300 s and does not retry; `GET /health`'s model probe does not take a slot. Verified live with GPT-OSS-20B: two parallel chats ran one after the other (the second showed "waiting"); with llama-server killed and while it reloaded, both endpoints returned `MODEL_UNAVAILABLE` in ~0.03 s.
 
@@ -323,7 +336,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (1066 tests + 1 skipped before TD-25, ~40 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, model server access (TD-25: Runtime Manager key file, probes with the key, start stopped by an open server; backend client against a keyed server; the real llama-server binary in router mode — no model, no GPU — with the manager's flags: 401 without the key, 403 for a foreign `Origin`, a cross-site `no-cors` request, a `text/plain` POST and a rebinding `Host`, no CORS header on preflights; skipped if llama-server is not built), document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
+| pytest (1159 passed + 1 skipped after 5.1, ~55 s; `requires_llm` tests skip without a running model; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, model server access (TD-25: Runtime Manager key file, probes with the key, start stopped by an open server; backend client against a keyed server; the real llama-server binary in router mode — no model, no GPU — with the manager's flags: 401 without the key, 403 for a foreign `Origin`, a cross-site `no-cors` request, a `text/plain` POST and a rebinding `Host`, no CORS header on preflights; skipped if llama-server is not built), Context Manager (task 5.1: budget, profiles, composer, ledger decision table, checkpoint schema/tamper/secret/lineage checks, handoff and restoration failures, recovery, retention, the store contract against both stores — PostgreSQL in a temporary schema built by the migrations — and, with a running model, token counts equal to `usage.prompt_tokens` and the structured overflow), document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -342,6 +355,10 @@ Database `solomon_db`, role `solomon_user` (renamed from `jarvis_db`/`jarvis_use
 | `messages` | 58 | id, conversation_id (FK, cascade), role ∈ {system,user,assistant}, content, created_at | Yes |
 | `memories` | 0 | id, category, content, importance 1–5, source_conversation_id, is_active, timestamps | **No** |
 | `approvals` | (new in 3.4) | id UUID, call_id, tool, risk_level, policy_rule, arguments_preview, arguments_sha256, conversation_id (FK, set null), status ∈ {pending,approved,denied,expired,cancelled}, created_at, expires_at, decided_at | Yes |
+| `tasks` | (new in 5.1) | id UUID, conversation_id (FK, set null), goal, status ∈ {running, compacting, restoring, waiting_for_approval, interrupted, completed, failed, cancelled}, active_checkpoint_id, rounds/tool calls/token counters, error_code, timestamps | Yes |
+| `tool_executions` | (new in 5.1) | id UUID, task_id, call_id, round, tool, arguments digest + redacted preview, idempotent, status ∈ {started, completed, failed, unknown}, ok, result JSONB (≤ 256 KiB) + digest, approval_id, deduplicated_from, timestamps | Yes |
+| `context_checkpoints` | (new in 5.1) | id UUID, task_id, sequence (unique per task), parent, reason, source, schema_version, body JSONB, body_sha256, status ∈ {validated, active, superseded, invalid}, validation errors, model/token facts | Yes |
+| `context_sessions` | (new in 5.1) | id UUID, task_id, checkpoint_id, status ∈ {building, active, retired, failed}, prompt tokens, timestamps | Yes |
 | `documents` | 1 | document_id UUID, filename, file_type, sha256, size, page/unit count, parser_version, processing_status, JSONB metadata/storage/content_units/warnings, error_message, timestamps | Yes |
 
 Observation: `storage/documents/` contains files for **2** document IDs while the table has **1** row — one orphaned set of files.
@@ -409,6 +426,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | Unified tool registry with risk/permissions | Tested (tasks 2.1–2.2) |
 | Security manager / approval gates | Not implemented |
 | Runtime manager (health, restart, resources) | Implemented — checks, ordered start, health waits, model identity, reverse shutdown (4.2); restart policy, rotated logs, `solomon doctor` (4.3); status endpoint pending (4.5) |
+| Context Manager (token budget, checkpoints, handoff, ledger, recovery) | Tested (task 5.1) |
 | Planner / multi-step orchestrator | Partial (single ReAct-style loop with budgets) |
 | Information router / internet research | Not implemented |
 | Memory & knowledge base / vector search | Not implemented (`memories` table unused) |

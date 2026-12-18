@@ -136,14 +136,30 @@ requires_db = pytest.mark.requires_db
 @requires_db
 @pytest.mark.integration
 def test_fresh_schema_from_migrations_equals_the_live_schema(connection, schema):
-    result = migrations.apply(connection, schema=schema)
+    # The live database is compared at its own version: the API applies newer
+    # migrations at its next start (owner decision), not this test.
+    live_version = migrations.status(connection, schema="public")["current"]
+    assert live_version >= 1
+    result = migrations.apply(connection, schema=schema, migrations=discover()[:live_version])
 
-    assert result == {"schema": schema, "current": 1, "applied": [1], "adopted": False}
-    assert _records(connection, schema) == [(1, "baseline", False)]
+    assert result["current"] == live_version and result["applied"] == list(range(1, live_version + 1))
     fresh = migrations.schema_snapshot(connection, schema)
     live = migrations.schema_snapshot(connection, "public")
-    assert set(fresh["tables"]) == {"approvals", "conversations", "documents", "memories", "messages"}
     assert snapshot_differences(fresh, live) == []
+
+
+CONTEXT_TABLES = {"tasks", "tool_executions", "context_checkpoints", "context_sessions"}
+
+
+@requires_db
+@pytest.mark.integration
+def test_all_migrations_build_a_fresh_schema(connection, schema):
+    result = migrations.apply(connection, schema=schema)
+
+    assert result == {"schema": schema, "current": 2, "applied": [1, 2], "adopted": False}
+    assert _records(connection, schema) == [(1, "baseline", False), (2, "context_manager", False)]
+    tables = set(migrations.schema_snapshot(connection, schema)["tables"])
+    assert tables == {"approvals", "conversations", "documents", "memories", "messages", *CONTEXT_TABLES}
 
 
 @requires_db
@@ -167,8 +183,9 @@ def test_existing_schema_from_the_old_scripts_is_adopted(connection, schema):
 
     result = migrations.apply(connection, schema=schema)
 
-    assert result["adopted"] is True and result["applied"] == []
-    assert _records(connection, schema) == [(1, "baseline", True)]
+    # The adopted baseline is recorded; later migrations then run as usual.
+    assert result["adopted"] is True and result["applied"] == [2]
+    assert _records(connection, schema) == [(1, "baseline", True), (2, "context_manager", False)]
 
 
 @requires_db
@@ -220,7 +237,7 @@ def test_next_migration_runs_in_order(connection, schema, tmp_path):
 @requires_db
 @pytest.mark.integration
 def test_failing_migration_is_rolled_back(connection, schema, tmp_path):
-    migrations.apply(connection, schema=schema)
+    migrations.apply(connection, schema=schema, migrations=discover()[:1])
     found = _copy_with(
         tmp_path,
         ("0002_broken.sql", "CREATE TABLE half_done (id INT); SELECT * FROM no_such_table;"),
@@ -240,7 +257,7 @@ def test_failing_migration_is_rolled_back(connection, schema, tmp_path):
 @requires_db
 @pytest.mark.integration
 def test_edited_applied_migration_is_refused(connection, schema, tmp_path):
-    migrations.apply(connection, schema=schema)
+    migrations.apply(connection, schema=schema, migrations=discover()[:1])
     found = _copy_with(tmp_path)
     (tmp_path / BASELINE.name).write_text(BASELINE.read_text() + "\n-- edited\n")
 
@@ -252,9 +269,11 @@ def test_edited_applied_migration_is_refused(connection, schema, tmp_path):
 @requires_db
 @pytest.mark.integration
 def test_database_newer_than_the_code_is_refused(connection, schema, tmp_path):
-    migrations.apply(connection, schema=schema, migrations=_copy_with(tmp_path, ("0002_x.sql", "SELECT 1;")))
+    context = migrations.MIGRATIONS_DIR / "0002_context_manager.sql"
+    found = _copy_with(tmp_path, (context.name, context.read_text()), ("0003_x.sql", "SELECT 1;"))
+    migrations.apply(connection, schema=schema, migrations=found)
 
-    with pytest.raises(MigrationError, match=r"migrations \[2\] that this code does not know"):
+    with pytest.raises(MigrationError, match=r"migrations \[3\] that this code does not know"):
         migrations.apply(connection, schema=schema)
 
 

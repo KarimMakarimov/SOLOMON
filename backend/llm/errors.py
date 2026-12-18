@@ -17,6 +17,9 @@ class ErrorCode(str, Enum):
     MODEL_BUSY = "MODEL_BUSY"
     MODEL_TIMEOUT = "MODEL_TIMEOUT"
     CONTEXT_OVERFLOW = "CONTEXT_OVERFLOW"
+    # Context Manager (roadmap 5.1): the task state could not be saved or restored.
+    CONTEXT_CHECKPOINT_FAILED = "CONTEXT_CHECKPOINT_FAILED"
+    CONTEXT_RESTORE_FAILED = "CONTEXT_RESTORE_FAILED"
     MODEL_ERROR = "MODEL_ERROR"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
@@ -26,6 +29,8 @@ HTTP_STATUS = {
     ErrorCode.MODEL_BUSY: 503,
     ErrorCode.MODEL_TIMEOUT: 504,
     ErrorCode.CONTEXT_OVERFLOW: 413,
+    ErrorCode.CONTEXT_CHECKPOINT_FAILED: 500,
+    ErrorCode.CONTEXT_RESTORE_FAILED: 500,
     ErrorCode.MODEL_ERROR: 502,
     ErrorCode.INTERNAL_ERROR: 500,
 }
@@ -39,6 +44,10 @@ MESSAGES = {
     ErrorCode.MODEL_TIMEOUT: "The model took too long to answer.",
     ErrorCode.CONTEXT_OVERFLOW: "The conversation and selected documents are too long for the model. "
                                 "Start a new chat or select fewer documents.",
+    ErrorCode.CONTEXT_CHECKPOINT_FAILED: "SOLOMON could not save the task's progress, so it stopped the task "
+                                         "instead of continuing without it. Completed steps are kept.",
+    ErrorCode.CONTEXT_RESTORE_FAILED: "SOLOMON could not restore the task's progress after compacting the "
+                                      "context, so it stopped the task. Completed steps are kept.",
     ErrorCode.MODEL_ERROR: "The model could not produce an answer.",
     ErrorCode.INTERNAL_ERROR: "Something went wrong while preparing the answer.",
 }
@@ -72,6 +81,25 @@ class LLMError(Exception):
 _CONTEXT_WORDS = ("context", "n_ctx", "too many tokens", "exceeds", "exceed the")
 
 
+def overflow_details(error: BaseException) -> dict[str, int] | None:
+    """``{"n_prompt_tokens", "n_ctx"}`` of llama-server's ``exceed_context_size_error``.
+
+    llama-server answers an oversized prompt with HTTP 400 and
+    ``{"error": {"type": "exceed_context_size_error", "n_prompt_tokens": N, "n_ctx": M, ...}}``
+    (verified with build b13326, 2026-12-18). ``None`` for anything else.
+    """
+
+    body = getattr(error, "body", None)
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
+    if not isinstance(body, dict) or body.get("type") != "exceed_context_size_error":
+        return None
+    prompt, n_ctx = body.get("n_prompt_tokens"), body.get("n_ctx")
+    if not isinstance(prompt, int) or not isinstance(n_ctx, int):
+        return None
+    return {"n_prompt_tokens": prompt, "n_ctx": n_ctx}
+
+
 def classify(error: BaseException) -> LLMError:
     """Map an exception from the OpenAI client or its HTTP stream to a code."""
 
@@ -95,6 +123,11 @@ def classify(error: BaseException) -> LLMError:
         text = str(error).lower()
         if error.status_code == 503:  # llama-server: "Loading model"
             return LLMError(ErrorCode.MODEL_UNAVAILABLE, cause=cause)
+        details = overflow_details(error)
+        if details is not None:
+            return LLMError(ErrorCode.CONTEXT_OVERFLOW,
+                            cause=f"model server: prompt {details['n_prompt_tokens']} tokens > n_ctx {details['n_ctx']}")
+        # Older servers or proxies: no structured body; fall back to the wording.
         if error.status_code in (400, 413) and any(word in text for word in _CONTEXT_WORDS):
             return LLMError(ErrorCode.CONTEXT_OVERFLOW, cause=cause)
         return LLMError(ErrorCode.MODEL_ERROR, cause=cause)
