@@ -55,6 +55,8 @@ Context Manager (roadmap 5.1; see ``context/``):
 | ``planner`` | ``SOLOMON_PLANNER`` | ``on``: one planning call per request turns it into a validated plan (roadmap 5.2); ``off`` = unplanned agent loop |
 | ``planner_max_steps`` | ``SOLOMON_PLANNER_MAX_STEPS`` | ``8`` (1–12) steps per plan |
 | ``planner_timeout_s`` | ``SOLOMON_PLANNER_TIMEOUT_S`` | ``60`` (5–600) seconds per planning call |
+| ``temperature`` / ``top_p`` / ``top_k`` | ``SOLOMON_TEMPERATURE`` / ``SOLOMON_TOP_P`` / ``SOLOMON_TOP_K`` | unset: the model profile's sampling (5.10); set: override it for agent turns (evaluation) |
+| ``max_turn_output_tokens`` | ``SOLOMON_MAX_TURN_OUTPUT_TOKENS`` | ``4096`` (256–65536) tokens one agent turn may write; stops a repetition loop early (5.10) |
 | ``model_retries`` | ``SOLOMON_MODEL_RETRIES`` | ``3`` (0–3) repeats of a model turn that failed before any output (5.7) |
 | ``task_max_stalled_rounds`` | ``SOLOMON_TASK_MAX_STALLED_ROUNDS`` | ``3`` (1–25) tool rounds in a row without new successful work before the model must answer (5.8) |
 | ``task_max_seconds`` | ``SOLOMON_TASK_MAX_SECONDS`` | ``1800`` (30–86400) seconds per task, resumed runs included (5.6) |
@@ -150,6 +152,10 @@ class Settings:
     planner_max_steps: int = 8
     planner_timeout_s: int = 60
     model_retries: int = 3
+    max_turn_output_tokens: int = 4096
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
     task_max_stalled_rounds: int = 3
     task_max_seconds: int = 1800
     step_max_seconds: int = 600
@@ -174,7 +180,9 @@ class Settings:
         environment = {}
         for field in fields(self):
             value = getattr(self, field.name)
-            if isinstance(value, bool):
+            if value is None:  # an unset optional setting: empty means "not set"
+                text = ""
+            elif isinstance(value, bool):
                 text = "on" if value else "off"
             else:
                 text = ",".join(value) if isinstance(value, tuple) else str(value)
@@ -221,6 +229,19 @@ class _Reader:
             raise SettingsError(
                 f"{variable} must be between {minimum} and {maximum}, got {number}."
             )
+        return number
+
+    def optional_number(self, name: str, *, minimum: float, maximum: float) -> float | None:
+        found = self.raw(name)
+        if not found:
+            return None
+        variable, value = found
+        try:
+            number = float(value)
+        except ValueError:
+            raise SettingsError(f"{variable} must be a number, got {value!r}.") from None
+        if not minimum <= number <= maximum:
+            raise SettingsError(f"{variable} must be between {minimum:g} and {maximum:g}, got {number:g}.")
         return number
 
     def path(self, name: str, default: Path) -> Path:
@@ -351,6 +372,10 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         planner_max_steps=read.integer("PLANNER_MAX_STEPS", 8, minimum=1, maximum=12),
         planner_timeout_s=read.integer("PLANNER_TIMEOUT_S", 60, minimum=5, maximum=600),
         model_retries=read.integer("MODEL_RETRIES", 3, minimum=0, maximum=3),
+        max_turn_output_tokens=read.integer("MAX_TURN_OUTPUT_TOKENS", 4096, minimum=256, maximum=65536),
+        temperature=read.optional_number("TEMPERATURE", minimum=0, maximum=2),
+        top_p=read.optional_number("TOP_P", minimum=0.01, maximum=1),
+        top_k=(int(k) if (k := read.optional_number("TOP_K", minimum=1, maximum=200)) is not None else None),
         task_max_stalled_rounds=read.integer("TASK_MAX_STALLED_ROUNDS", 3, minimum=1, maximum=25),
         task_max_seconds=read.integer("TASK_MAX_SECONDS", 1800, minimum=30, maximum=86400),
         step_max_seconds=read.integer("STEP_MAX_SECONDS", 600, minimum=10, maximum=86400),

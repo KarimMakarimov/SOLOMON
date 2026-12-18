@@ -478,7 +478,7 @@ def test_long_task_crosses_the_context_boundary_and_continues():
     for request in result.fake.requests:
         prompt = counter.count_prompt(request.messages, manager.tools)
         assert prompt <= usable
-        assert request.kwargs["max_tokens"] == 6000 - prompt - 256
+        assert request.kwargs["max_tokens"] == min(6000 - prompt - 256, 4096)  # per-turn cap (5.10)
         assert request.kwargs["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
 
     after = result.fake.requests[compacted[0].round]  # the first turn in the new context

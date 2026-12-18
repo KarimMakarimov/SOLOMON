@@ -91,3 +91,13 @@ def test_a_repeatedly_failing_tool_is_refused_past_the_retry_budget(monkeypatch)
     assert "Retry budget used up (1 of 1)" in third["error"]
     task = api.CONTEXT_STORE.latest_task(53, ("partially_completed",))
     assert task.budget["usage"]["retries"] == 1
+
+
+def test_one_turn_may_not_write_more_than_the_turn_cap(monkeypatch):
+    configure(monkeypatch, max_turn_output_tokens=300)
+    fake = install(monkeypatch, reply(json.dumps(PLAN)), tool_turn(call("calculate_average", {"values": [1, 2, 3]})),
+                   reply("It is 2."))
+
+    run(54)
+
+    assert [request.kwargs["max_tokens"] for request in fake.requests[1:]] == [300, 300]

@@ -30,7 +30,7 @@
 | TD-13 | Blocking handlers and no LLM concurrency limit — **LLM limit resolved in 4.4** | S2 | API / Runtime | sync handlers open (5) |
 | TD-14 | Launcher is not a runtime manager | S2 | Runtime | ✅ resolved in 4.2 + 4.3 |
 | TD-15 | Generic error surfacing — **model errors typed in 4.4** | S2 | API / UX | tool/budget codes (5) |
-| TD-16 | Tool-calling temperature 0.7 | S3 | Agent | 5 |
+| TD-16 | ~~Tool-calling temperature 0.7~~ closed by evaluation (5.10) | — | Agent | done |
 | TD-17 | Monolithic `api.py` and `main.dart` | S2 | Architecture | 2, 5 |
 | TD-18 | Obsolete scripts and backup files — **tracked scripts removed in 2.5** (ignored backups pending owner decision) | S3 | Hygiene | 2 |
 | TD-19 | Legacy JARVIS naming | S3 | Naming | ✅ resolved (DB renamed in 3.8) |
@@ -168,7 +168,8 @@
 
 > **Progress (task 4.4, 2026-12-17):** model errors are typed in HTTP and SSE — `MODEL_UNAVAILABLE`, `MODEL_BUSY`, `MODEL_TIMEOUT`, `CONTEXT_OVERFLOW`, `MODEL_ERROR`, `INTERNAL_ERROR` with `{code, message, retryable}`; the app shows a message per code and Retry for retryable ones. Open: `BUDGET_EXHAUSTED` (the round limit still ends with a normal answer) and tool failures, which reach the model as tool results, not the user.
 
-### TD-16 — Tool-calling temperature 0.7 (S3)
+### TD-16 — Tool-calling temperature 0.7 (S3) — closed 2026-12-18
+- **Closed by evaluation (5.10):** tool selection was right in all 36 measured requests at 0.7, 0.2 and 0.7/top_p 0.8/top_k 20; 0.7 wrote the most correct workbooks and stays (`docs/benchmarks/2026-12-18-sampling-evaluation.md`). Added a per-turn output cap after a repetition loop at 0.2.
 - **Verified:** `api.py:355`, `api.py:545`.
 - **Fix:** separate sampling profiles for tool selection and final answer; decide by evaluation, not assumption.
 

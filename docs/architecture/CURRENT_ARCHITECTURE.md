@@ -163,6 +163,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_CHECKPOINT_RETENTION` | `5` checkpoints per finished task |
 | `SOLOMON_CONTEXT_MODEL_SUMMARY` | `on` (an optional, validated model summary of the dropped conversation) |
 | `SOLOMON_PLANNER` / `SOLOMON_PLANNER_MAX_STEPS` / `SOLOMON_PLANNER_TIMEOUT_S` | `on` / `8` (1–12) / `60` s (5.2) |
+| `SOLOMON_MAX_TURN_OUTPUT_TOKENS` / `SOLOMON_TEMPERATURE` / `SOLOMON_TOP_P` / `SOLOMON_TOP_K` | `4096` (256–65536) tokens per agent turn / unset = model profile (Qwen3.5: 0.7, server defaults) (5.10) |
 | `SOLOMON_TASK_MAX_STALLED_ROUNDS` | `3` (1–25) tool rounds in a row without new successful work before the model must answer without tools (5.8, `EXECUTION_LOOP.md`) |
 | `SOLOMON_MODEL_RETRIES` | `3` (0–3) repeats of a model turn that failed before any output (5.7, `ERROR_RECOVERY.md`) |
 | `SOLOMON_TASK_MAX_SECONDS` / `SOLOMON_STEP_MAX_SECONDS` / `SOLOMON_TASK_MAX_LLM_CALLS` / `SOLOMON_TASK_MAX_RETRIES` / `SOLOMON_TASK_MAX_INPUT_TOKENS` / `SOLOMON_TASK_MAX_OUTPUT_TOKENS` | `1800` s / `600` s / `40` / `3` / `1000000` / `60000` (5.6, `BUDGETS.md`) |

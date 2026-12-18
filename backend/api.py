@@ -206,6 +206,7 @@ LLM_GATEWAY = LLMGateway(
 # Model-specific request settings (llm/profiles.py) and exact token counts
 # from the model server's own template and tokenizer (roadmap 5.1).
 MODEL_PROFILE = profile_for(SETTINGS.model_path)
+logger.info("Model profile %s; agent sampling: %s", MODEL_PROFILE.name, MODEL_PROFILE.sampling(SETTINGS).describe())
 TOKEN_COUNTER = LlamaServerTokenCounter(
     MODEL_BASE_URL,
     api_key=lambda: read_secret_file(SETTINGS.llama_api_key_file),
@@ -463,13 +464,14 @@ def _agent_events(
     can replace them.
     """
 
+    sampling = MODEL_PROFILE.sampling(SETTINGS)
     return run_agent(
         messages,
         model=ChatModel(
             client=client,
             settings=ModelSettings(model=MODEL_NAME, tools=context.sections.tools if context is not None else TOOLS,
-                                   temperature=MODEL_PROFILE.temperature,
-                                   extra_body=MODEL_PROFILE.extra_body() or None),
+                                   temperature=sampling.temperature,
+                                   extra_body={**MODEL_PROFILE.extra_body(), **sampling.body()} or None),
             stream=stream,
             gateway=LLM_GATEWAY,
         ),

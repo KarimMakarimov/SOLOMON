@@ -713,7 +713,11 @@ class TaskContext:
             output_left = self.budget.check_turn(report.prompt_tokens)
         except BudgetExceeded as exceeded:
             self._budget_stop(exceeded)
-        max_tokens = fitted.max_tokens if fitted.max_tokens is None else min(fitted.max_tokens, output_left)
+        # One turn may not write more than the per-turn cap (5.10: a repetition loop at
+        # temperature 0.2 wrote 26 818 tokens for 13 minutes) nor more than the task has left.
+        turn_cap = getattr(self.manager.settings, "max_turn_output_tokens", output_left)
+        max_tokens = fitted.max_tokens if fitted.max_tokens is None else min(fitted.max_tokens, output_left,
+                                                                                turn_cap)
         self.budget.record_call(prompt_tokens=report.prompt_tokens)
         self.turn_started = self.budget.clock()
         self.last_report = report

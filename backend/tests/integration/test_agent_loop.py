@@ -211,7 +211,9 @@ def test_request_arguments_and_system_prompt(install, saved, streaming):
         "tools": api.TOOLS,
         "tool_choice": "auto",
         "temperature": 0.7,
-        "max_tokens": api.TOKEN_COUNTER.n_ctx - prompt - api.SETTINGS.context_safety_tokens,
+        # ... capped per turn (5.10)
+        "max_tokens": min(api.TOKEN_COUNTER.n_ctx - prompt - api.SETTINGS.context_safety_tokens,
+                          api.SETTINGS.max_turn_output_tokens),
         **({"extra_body": api.MODEL_PROFILE.extra_body()} if api.MODEL_PROFILE.extra_body() else {}),
     }
     if api.MODEL_PROFILE.name == "qwen3.5":
