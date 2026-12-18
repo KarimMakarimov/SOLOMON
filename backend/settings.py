@@ -58,6 +58,10 @@ Context Manager (roadmap 5.1; see ``context/``):
 | ``temperature`` / ``top_p`` / ``top_k`` | ``SOLOMON_TEMPERATURE`` / ``SOLOMON_TOP_P`` / ``SOLOMON_TOP_K`` | unset: the model profile's sampling (5.10); set: override it for agent turns (evaluation) |
 | ``max_turn_output_tokens`` | ``SOLOMON_MAX_TURN_OUTPUT_TOKENS`` | ``4096`` (256–65536) tokens one agent turn may write; stops a repetition loop early (5.10) |
 | ``model_retries`` | ``SOLOMON_MODEL_RETRIES`` | ``3`` (0–3) repeats of a model turn that failed before any output (5.7) |
+| ``blender`` | ``SOLOMON_BLENDER`` (``on``/``off``) | ``on``: the Blender connector is offered when Blender is found (6.8) |
+| ``blender_path`` | ``SOLOMON_BLENDER_PATH`` | empty = ``blender`` on ``PATH`` |
+| ``blender_output_root`` | ``SOLOMON_BLENDER_OUTPUT_ROOT`` | ``<storage_root>/generated/blender`` |
+| ``blender_timeout_s`` | ``SOLOMON_BLENDER_TIMEOUT_S`` | ``180`` (10–3600) seconds per Blender process |
 | ``internet`` | ``SOLOMON_INTERNET`` (``on``/``off``) | ``off``: no web tools and no research agent until the user turns it on (6.6) |
 | ``search_provider`` | ``SOLOMON_SEARCH_PROVIDER`` (``wikipedia``/``searxng``) | ``wikipedia`` (6.3) |
 | ``searxng_url`` | ``SOLOMON_SEARXNG_URL`` | empty; the user's SearXNG instance for ``searxng`` |
@@ -163,6 +167,10 @@ class Settings:
     top_k: int | None = None
     task_max_stalled_rounds: int = 3
     internet: bool = False
+    blender: bool = True
+    blender_path: str = ""
+    blender_output_root: Path | None = None
+    blender_timeout_s: int = 180
     search_provider: str = "wikipedia"
     searxng_url: str = ""
     search_language: str = "en"
@@ -389,6 +397,10 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         top_k=(int(k) if (k := read.optional_number("TOP_K", minimum=1, maximum=200)) is not None else None),
         task_max_stalled_rounds=read.integer("TASK_MAX_STALLED_ROUNDS", 3, minimum=1, maximum=25),
         internet=read.choice("INTERNET", "off", ("on", "off")) == "on",
+        blender=read.choice("BLENDER", "on", ("on", "off")) == "on",
+        blender_path=read.text("BLENDER_PATH", ""),
+        blender_output_root=read.path("BLENDER_OUTPUT_ROOT", storage_root / "generated" / "blender"),
+        blender_timeout_s=read.integer("BLENDER_TIMEOUT_S", 180, minimum=10, maximum=3600),
         search_provider=read.choice("SEARCH_PROVIDER", "wikipedia", ("wikipedia", "searxng")),
         searxng_url=read.text("SEARXNG_URL", ""),
         search_language=read.choice("SEARCH_LANGUAGE", "en", ("en", "ru", "de", "fr", "es", "it", "uk", "kk",

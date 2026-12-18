@@ -48,6 +48,7 @@
 | TD-31 | Flutter has no controls to cancel a running task or resume an interrupted one | S3 | Frontend | Phase 5 UI |
 | TD-32 | General-web search needs a SearXNG instance; Wikipedia alone misses news, prices, timetables | S3 | Internet | 6.3 |
 | TD-33 | Flutter has no internet switch and shows web approvals like any other tool | S3 | Frontend | 6.6 |
+| TD-34 | Blender scenes are at blocking-out level: primitives, flat materials, no presets, modifiers or assets | S3 | Connectors | 6.8 |
 
 ---
 
@@ -248,6 +249,7 @@
 ### TD-28 — Qwen3.5-4B sometimes answers without calling the requested tools (S2)
 - **Verified (2026-12-18, 5.1 live runs, temperature 0.7, thinking off):** in 2 of 14 runs of the e2e request the model computed eight or twelve averages itself on the first turn (two values wrong) instead of calling `calculate_average`; once it built a workbook from invented rows. In none of these cases was a context handoff involved. The assessment had already scored the 4B model lower on tool discipline than GPT-OSS-20B and Qwen3.5-9B.
 - **Fix:** step verification against tool evidence (5.9), sampling profile by evaluation (5.10, TD-16); re-assess Qwen3.5-4B Q8_0 or a VRAM-fitting Qwen3.5-9B quant (needs a download approval).
+- **Blender (6.8, 2026-12-18):** the model filled every field with bad values (sun 10 000, a camera on the objects, objects 1 m apart), sometimes ignores `arrange` and `on_ground`, and the planner adds an export step for "show the picture". SOLOMON now refuses the absurd values, frames and lights the scene itself, and warns about overlaps; the planner's extra steps still end as `partially_completed`.
 - **Web research (6.6, 2026-12-18):** the model cited nothing in about half of the live research answers, once linked python.org without reading it, and answered from memory after a denied approval. The `answer_source` / `answer_numbers` checks and SOLOMON's own source list catch and label these; they cannot make the model right.
 - **After 5.2 (planner on, 6 runs):** every run made all requested `calculate_average` calls (before: one run made none), 4/6 fully right (before 3/6). Remaining: the model still writes wrong workbook rows from correct tool results (1/6), creates a workbook twice, and plans a vague request ("make a report") instead of asking (3/3 in the planner evaluation). Answers that skip a planned step now get a deterministic note.
 - **After 5.9 (4 live runs):** the model still writes wrong workbooks in 3 of 4 runs (missing averages, an empty average column, a stray row), but the verifier now reads each workbook back and ends 2 of the 3 `partially_completed` with the missing values named. Stray extra rows are still not detected.
@@ -258,6 +260,15 @@
 - **5.4:** per-step tool sets were considered and deferred to the execution loop (5.8): without explicit step transitions, a plan that miscounts calls would hide tools the model still needs.
 - **5.3:** the Agent Router sends only the selected agents' tools: no tools for direct answers (292 instead of 1 682 prompt tokens), 3 tools for a calculation (743). Workflows that need both agents still carry all six; per-step restriction comes with the execution loop (5.8). No `CONTEXT_OVERFLOW` in 3 runs at the 6 000 limit.
 - **5.2:** the plan note adds about 300 tokens; to keep a 6 000-token limit workable the post-handoff state was trimmed (no duplicate "not called yet" lines, 80-character argument summaries, 8-digit execution references). One of six planned runs at that limit still ended with `CONTEXT_OVERFLOW`.
+
+### TD-34 — Blender design level (S3)
+- **Verified (2026-12-18):** live scenes are correct and verified, but they look like layout drafts: primitives with flat colours, a default sun and an automatic camera. SOLOMON cannot judge how a render looks.
+- **Fix, in order of benefit:**
+  1. lighting and material presets the model picks by name (`studio`, `sunset`; `glass`, `wood`, `gold`);
+  2. modifiers (bevel, subdivision, array);
+  3. a library of ready objects (an asset download needs approval);
+  4. a visual check of the render by a vision model (6.9);
+  5. a larger model for spatial reasoning (needs a download approval).
 
 ### TD-32 — Only Wikipedia without a SearXNG instance (S3)
 - **Verified (2026-12-18):** the `searxng` provider is implemented and tested with a fake instance, but no instance runs on this machine. Installing one (a container or a Python package) is a download that needs the user's approval.

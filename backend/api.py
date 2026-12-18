@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, closing
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from openai import OpenAI, Timeout
 
 
@@ -246,7 +246,29 @@ def build_internet_engine():
 
 
 INTERNET_ENGINE = build_internet_engine()
-TOOL_REGISTRY = build_default_registry(INTERNET_ENGINE)
+
+
+def build_connectors():
+    """Roadmap 6.8: application connectors; a connector whose application is missing offers no tools."""
+
+    import shutil
+
+    from connectors.base import ConnectorRegistry
+    from connectors.blender.connector import blender_connector
+
+    connectors, engines = [], {}
+    if SETTINGS.blender:
+        connector, engines["blender"] = blender_connector(
+            SETTINGS.blender_path or shutil.which("blender"), SETTINGS.blender_output_root,
+            timeout_s=SETTINGS.blender_timeout_s, public_base_url=SETTINGS.public_base_url)
+        connectors.append(connector)
+        logger.info("Connector blender: %s", f"Blender {connector.version}" if connector.available
+                    else connector.unavailable_reason)
+    return ConnectorRegistry(connectors), engines
+
+
+CONNECTORS, CONNECTOR_ENGINES = build_connectors()
+TOOL_REGISTRY = build_default_registry(INTERNET_ENGINE, CONNECTORS.tool_specs())
 TOOL_EXECUTOR = ToolExecutor(TOOL_REGISTRY, permissions=PermissionManager.from_settings())
 
 # Pending approval requests are stored in PostgreSQL (table ``approvals``,
@@ -256,7 +278,9 @@ APPROVAL_GATE = ApprovalGate(PostgresApprovalStore(), timeout_s=SETTINGS.approva
 # OpenAI-compatible tool declarations sent to the model.
 TOOLS = TOOL_REGISTRY.openai_schemas()
 # Roadmap 5.3: checked against the tool registry at start-up; a bad definition stops the API.
-AGENT_REGISTRY = AgentRegistry(builtin_agents(internet=INTERNET_ENGINE is not None), TOOL_REGISTRY.specs())
+AGENT_REGISTRY = AgentRegistry(builtin_agents(internet=INTERNET_ENGINE is not None,
+                                              blender="create_blender_scene" in TOOL_REGISTRY.names()),
+                               TOOL_REGISTRY.specs())
 
 
 def execute_tool_result(
@@ -859,6 +883,31 @@ def resume_task_stream(task_id: str):
     except InvalidTransition as error:
         raise HTTPException(status_code=409, detail=f"Only interrupted tasks can be resumed ({error.current}).")
     return StreamingResponse(stream_task_resume(task), media_type="text/event-stream")
+
+
+@app.get("/connectors")
+def list_connectors():
+    """Roadmap 6.8: every application connector with its identity, operations, schemas and verification."""
+
+    return {"connectors": CONNECTORS.describe()}
+
+
+@app.get("/generated-files/blender/{scene_id}/{file_name}")
+def download_blender_file(scene_id: str, file_name: str):
+    """A file of a scene the Blender connector made; looked up by id and a fixed name pattern, never a path."""
+
+    engine = CONNECTOR_ENGINES.get("blender")
+    if engine is None:
+        raise HTTPException(status_code=404, detail="The Blender connector is off.")
+    try:
+        path = engine.resolve_file(scene_id, file_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "exists" in str(exc) else 400, detail=str(exc)) from exc
+    if path is None:
+        raise HTTPException(status_code=404, detail="File not found.")
+    media = {"png": "image/png", "glb": "model/gltf-binary", "stl": "model/stl", "obj": "model/obj"}.get(
+        path.suffix.lstrip("."), "application/octet-stream")
+    return FileResponse(path=str(path), media_type=media, filename=f"{scene_id[:8]}-{file_name}")
 
 
 @app.get("/system/status")

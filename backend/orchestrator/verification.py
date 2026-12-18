@@ -265,13 +265,46 @@ def check_values(executions: list[Any], targets: list[str], fields_of: Callable[
     return checks
 
 
+SCENE_TOOLS = ("create_blender_scene", "modify_blender_scene")
+
+
+def check_scenes(executions: list[Any]) -> list[Check]:
+    """Roadmap 6.8: the latest saved version of each scene this task touched matches the request.
+
+    Evidence is the connector's own check: the saved .blend reopened in a new
+    Blender process and compared with the request, and the image inspected.
+    """
+
+    latest: dict[str, tuple[str, dict, str]] = {}
+    for record in executions:
+        if record.tool not in SCENE_TOOLS or record.status != "completed" or not record.ok:
+            continue
+        payload = _payload(record)
+        scene = _workbook_id(payload.get("scene_id"))
+        if scene and isinstance(payload.get("validation"), dict):
+            latest[scene] = (record.tool, payload["validation"], record.id)
+    checks = []
+    for scene, (tool, validation, evidence) in latest.items():
+        problems = validation.get("problems") or []
+        checks.append(Check("scene3d", scene, PASSED if validation.get("status") == "passed" else FAILED, [evidence],
+                            f"{tool}: " + ("; ".join(map(str, problems))[:300] if problems else
+                                           "saved file reopened and matches the request")))
+    return checks
+
+
+def created_scenes(executions: Iterable[Any]) -> set[str]:
+    return {scene for record in executions
+            if record.tool == "create_blender_scene" and record.status == "completed" and record.ok
+            and (scene := _workbook_id(_payload(record).get("scene_id")))}
+
+
 def check_answer(executions: list[Any], answer: str, spreadsheet_checks: list[Check]) -> list[Check]:
     checks = []
-    created = {workbook for workbook, _ in created_workbooks(executions)}
+    created = {workbook for workbook, _ in created_workbooks(executions)} | created_scenes(executions)
     for mentioned in dict.fromkeys(m.lower() for m in _UUID.findall(answer)):
         if created and mentioned not in created:
             checks.append(Check("answer_reference", mentioned, FAILED, [],
-                                "the answer names a workbook this task did not create"))
+                                "the answer names a workbook or scene this task did not create"))
     claim = _VALIDATION_CLAIM.search(answer)
     if claim and not _NEGATED.search(answer[max(0, claim.start() - 60):claim.start()]):
         passing = [c for c in spreadsheet_checks if c.status == PASSED]
@@ -523,6 +556,7 @@ VERIFIERS: dict[str, str] = {
     "document": "unavailable: generated documents other than workbooks do not exist yet",
     "browser": "unavailable: no browser tools yet (Phase 6.7)",
     "visual": "unavailable: no screen tools yet (Phase 6+)",
+    "scene3d": "Blender connector: saved .blend reopened in a new process and compared with the request; image checked",
 }
 
 
@@ -536,6 +570,7 @@ def verify(*, plan_steps: Iterable[Any], executions: list[Any], answer: str,
         executions = validate.executions()  # type: ignore[attr-defined]
     checks += spreadsheets
     checks += check_values(executions, target_workbooks(executions, answer or ""), fields_of, inspect)
+    checks += check_scenes(executions)
     checks += check_answer(executions, answer or "", spreadsheets)
     checks += check_sources(executions, answer or "")
     return VerificationReport(verdict_of(checks), checks)

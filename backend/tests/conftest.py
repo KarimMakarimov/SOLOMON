@@ -1,6 +1,11 @@
+import os
 import shutil
 
 import pytest
+
+# Host applications must not change what the API offers in tests: the Blender
+# connector is tested on its own (tests/integration/test_blender_connector.py).
+os.environ.setdefault("SOLOMON_BLENDER", "off")
 
 from tools import ToolExecutor, build_default_registry
 

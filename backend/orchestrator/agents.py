@@ -44,6 +44,8 @@ VERIFICATION_PROCEDURES = {
     "workbook_matches_results": "The workbook's values match the tool results they were taken from.",
     "link_to_created_workbook": "The answer links a workbook that this task created.",
     "answer_cites_sources": "Web facts are cited, and every cited web page was retrieved by this task.",
+    "scene_matches_request": "The saved .blend, reopened in a new Blender process, contains what was asked.",
+    "link_to_created_scene": "Files the answer links are scenes this task created.",
 }
 
 TASK_INPUT_SCHEMA: dict[str, Any] = {
@@ -180,8 +182,22 @@ RESEARCH_AGENT = AgentDefinition(
 )
 
 
-def builtin_agents(*, internet: bool) -> tuple[AgentDefinition, ...]:
-    return BUILTIN_AGENTS + ((RESEARCH_AGENT,) if internet else ())
+# Roadmap 6.8: only offered when the Blender connector is available.
+BLENDER_AGENT = AgentDefinition(
+    id="blender",
+    name="3D scene builder",
+    description="Builds, changes, renders and exports 3D scenes in Blender through SOLOMON's Blender connector.",
+    task_types=("scene3d_creation", "scene3d_modification", "rendering", "model_export"),
+    capabilities=("scene3d", ANSWER),
+    allowed_tools=("create_blender_scene", "modify_blender_scene", "inspect_blender_scene", "export_blender_scene"),
+    risk_level=RiskLevel.LOW,
+    verification=("answer_present", "planned_steps_done", "scene_matches_request", "link_to_created_scene"),
+    context=ContextRequirements(min_context_tokens=4096),
+)
+
+
+def builtin_agents(*, internet: bool, blender: bool = False) -> tuple[AgentDefinition, ...]:
+    return BUILTIN_AGENTS + ((RESEARCH_AGENT,) if internet else ()) + ((BLENDER_AGENT,) if blender else ())
 
 
 class AgentRegistry:

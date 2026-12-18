@@ -92,7 +92,7 @@ Numbered as in master prompt v2.1 (owner decision D4, 2026-12-18). The former it
 | 6.5 ✅ | *(2026-12-18, §6.5: cite lines, SOLOMON's source list when the model cites none, `answer_source` / `answer_numbers` verification, PostgreSQL cache (migration 0007) with the original retrieval time.)* Citation manager + cache. | Answers include verifiable citations; cache hit tests. |
 | 6.6 ✅ | *(2026-12-18, §6.6: `research_web`, `web_search`, `read_web_page` (medium risk, approval per call), `researcher` agent, `SOLOMON_INTERNET` off by default; 6 live question types.)* Research tools for the agents (`web_search`, `read_web_page`) and a research agent; internet off by default (`SOLOMON_INTERNET`). | Live current-information tasks with traceable sources. |
 | 6.7 | Browser agent: DOM/accessibility-first, approvals for consequential actions, credentials isolated. | Secure browser workflow tests. |
-| 6.8 | Application connector framework + Blender connector (Python API). | A real Blender workflow executed and verified. |
+| 6.8 ✅ | *(2026-12-18, `APPLICATION_CONNECTORS.md`: connector framework with identity, operations and schemas, auth, mechanism, failure handling, verification; Blender connector through a fixed worker (no model-written code); every version kept; reopen-and-compare validation, image checks, layout warnings; automatic framing, `on_ground`, `arrange`; live create → modify → export workflows verified.)* Application connector framework + Blender connector (Python API). | A real Blender workflow executed and verified. |
 | 6.9 | Computer interaction and perception layers (restricted by default; vision model evaluated for 6 GB VRAM). | Measured memory and accuracy. |
 | 6.10 | Phase 6 acceptance gate. | Master prompt §6.5. |
 
