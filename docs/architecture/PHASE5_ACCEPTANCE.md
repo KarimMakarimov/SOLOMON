@@ -4,7 +4,7 @@ Date: 2026-12-18. Model: Qwen3.5-4B Q4_K_M (thinking off, temperature 0.7) on ll
 
 ## Gate run: context rollover, crash and resume, one real workflow
 
-The 8-set report task: compute 8 averages with `calculate_average`, build an Excel report, validate it, link it. The context limit was 6 000 tokens to force handoffs, and the API process was killed after the first handoff. Script: `scratchpad/e2e/gate.py`. The same scenario at 8 192 tokens with 12 sets ran too: it finished `verified` / `completed` without a handoff, because the model batched its calls.
+The 8-set report task: compute 8 averages with `calculate_average`, build an Excel report, validate it, link it. The context limit was 6 000 tokens to force handoffs, and the API process was killed after the first handoff. Script: `scripts/e2e_phase5_gate.py`. The same scenario at 8 192 tokens with 12 sets ran too: it finished `verified` / `completed` without a handoff, because the model batched its calls.
 
 | | Result |
 |---|---|
