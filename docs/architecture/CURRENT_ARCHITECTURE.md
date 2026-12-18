@@ -71,6 +71,7 @@ Cold load of GPT-OSS-20B: ~60 s; warm: ~10 s. Server RSS ~11.5 GiB (memory-mappe
 ```
 launcher.py → runtime/ Runtime Manager (foreground, Python stdlib only; hosts/ports/paths from backend/settings.py)
  ├── llama-server   127.0.0.1:8080   GPT-OSS-20B, --fit on, -c 8192  cwd ~/Projects/llama.cpp
+ │                                   --api-key-file <per-start key> --cors-origins localhost --no-webui
  ├── uvicorn api:app 127.0.0.1:8001  FastAPI backend               cwd backend/
  └── solomon_app    Flutter Linux release bundle                    frontend/build/linux/x64/release/bundle
 
@@ -84,10 +85,12 @@ Runtime Manager (task 4.2, package `runtime/`, replaces the launcher logic; `lau
 2. **Resources** (owner decision: disk stops, RAM/VRAM warn): free disk under the storage root and the log directory ≥ 2 GiB; free VRAM ≥ 1 GiB (`nvidia-smi`; none → CPU-only warning); available RAM ≥ model size + 2 GiB − free VRAM.
 3. **Ports:** model and API ports free.
 4. **PostgreSQL** (owner decision: through the venv): `backend/.venv/bin/python -m migrations status` logs in with `backend/.env` as the API will; refused connection, wrong password and missing database get a specific hint. PostgreSQL is not started (system service, needs sudo).
-5. **llama-server:** started in its own process group; `GET /health` until 200 (503 while loading; timeout 180 s).
-6. **Model identity** (owner decision): `GET /props` `model_path` must be the configured `SOLOMON_MODEL_PATH` (symlinks resolved).
-7. **FastAPI:** started; `GET /health` until 200 (API and database; timeout 60 s).
-8. **Desktop app:** started; closing it shuts the stack down.
+5. **Model server key** (TD-25): a new random key (`secrets.token_urlsafe(32)`) is written to `SOLOMON_LLAMA_API_KEY_FILE` by `backend/security/secret_file.py` (loaded by path; the same 0600 file / 0700 directory rules as the API token, symlinked or shared directories refused); deleted at shutdown if it still holds this start's key.
+6. **llama-server:** started in its own process group with `--api-key-file <key file> --cors-origins localhost --no-webui` (model parameters unchanged, ADR-001); `GET /health` until 200 (503 while loading; timeout 180 s). `/health` is the only path open without the key.
+7. **Model identity** (owner decision): `GET /props` (with the key) `model_path` must be the configured `SOLOMON_MODEL_PATH` (symlinks resolved).
+8. **Model access** (TD-25): `GET /v1/models` without the key must answer 401, and with the key plus a foreign `Origin` 403; anything else stops the start (an old llama.cpp build or a changed flag would leave the model open).
+9. **FastAPI:** started; `GET /health` until 200 (API and database; timeout 60 s). The backend reads the key from the file (only its path is in the environment) and its OpenAI client sends it as `Authorization: Bearer`.
+10. **Desktop app:** started; closing it shuts the stack down.
 
 All checks of steps 1–4 run and are listed before the start stops, so one run shows every problem. A failure at any step stops with the step, message, hint, log path and the last 15 lines of the service's log; already started services are stopped. Shutdown (app closed, Ctrl-C, SIGTERM at logout, SIGHUP) runs in reverse order: SIGTERM to each process group, SIGKILL after 10 s; further signals are ignored while stopping. Children get the settings as `SOLOMON_*` variables, CUDA paths, and no `PYTHONPATH` (a sourced ROS 2 environment would break the venv).
 
@@ -112,7 +115,7 @@ Logs (task 4.3, owner decision): service output goes through the manager (pipe +
 | `agent/` | ~430 | Agent core: `run_agent()` loop yielding typed events, blocking/streaming model turns (roadmap 2.3) | Tested |
 | `llm/` | ~230 | LLM Gateway (task 4.4): model-turn slots (`LLMGateway`) and typed model errors (`LLMError`, `classify`) | Tested |
 | `settings.py` | ~225 | Runtime settings (hosts, ports, URLs, paths) from `SOLOMON_*` variables; stdlib only, also used by the Runtime Manager (`runtime/`) | Tested |
-| `security/` | ~1580 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6) | Tested |
+| `security/` | ~1600 | `Workspace` filesystem sandbox (3.2, not yet used by a tool), `PermissionManager` tool policy (3.3), `ApprovalGate` (3.4), audit trail and secret redaction (3.5), API access control (3.6), per-start secret files for the API token and the model server key (`secret_file.py`, stdlib only, TD-25) | Tested |
 | `tools/` | ~560 | Unified tool system: `ToolSpec`, `ToolRegistry`, `ToolExecutor`, built-in tool declarations | Tested |
 | `requirements.txt`, `requirements-dev.txt` | — | Pinned direct dependencies | — |
 | `pytest.ini`, `run_tests.sh`, `tests/unit`, `tests/integration` | — | pytest suite (see §3.7) | — |
@@ -129,6 +132,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 |---|---|
 | `SOLOMON_LLAMA_HOST`, `SOLOMON_LLAMA_PORT` | `127.0.0.1`, `8080` |
 | `SOLOMON_LLAMA_DIR`, `SOLOMON_MODEL_PATH` | `~/Projects/llama.cpp`, `models/gpt-oss-20b-MXFP4.gguf` |
+| `SOLOMON_LLAMA_API_KEY_FILE` | `$XDG_RUNTIME_DIR/solomon/llama-api-key`, else `~/.local/state/solomon/llama-api-key` (written per start by the Runtime Manager) |
 | `SOLOMON_MODEL_BASE_URL` | `http://<llama host>:<llama port>/v1` |
 | `SOLOMON_MODEL_NAME` | `local-model` |
 | `SOLOMON_API_HOST`, `SOLOMON_API_PORT` | `127.0.0.1`, `8001` |
@@ -147,7 +151,7 @@ Configuration (task 3.1): `backend/settings.py` is the single source of hosts, p
 | `SOLOMON_DB_POOL_MIN_SIZE` / `SOLOMON_DB_POOL_MAX_SIZE` / `SOLOMON_DB_POOL_TIMEOUT_S` | `1` / `10` / `10` s |
 | `SOLOMON_LLM_CONCURRENCY` / `SOLOMON_LLM_QUEUE_TIMEOUT_S` | `1` (1–8) / `120` s |
 
-The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`) stay in `launcher.py` (ADR-001). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
+The `JARVIS_*` aliases accepted after 3.1 were removed in the naming migration (2026-12-17); only `SOLOMON_*` names are read. Invalid values stop start-up with an error naming the variable. Database credentials stay in `backend/.env` as `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (read by `database.py`). llama-server flags (`--fit on -c 8192`, ADR-001; access flags, TD-25) are in `runtime/config.py` (`RuntimeConfig.llama_command`). The Flutter app still hard-codes `http://127.0.0.1:8001` (§5).
 
 ### 3.2 HTTP API
 
@@ -319,7 +323,7 @@ Status: **Tested** (147 pytest tests incl. LibreOffice integration; both smoke t
 
 | Suite | Command | Content |
 |---|---|---|
-| pytest (1066 tests + 1 skipped, ~14 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
+| pytest (1066 tests + 1 skipped before TD-25, ~40 s; the `requires_db` approvals test skips if the table is missing) | `backend/run_tests.sh` (`-m unit`, `-m "not requires_libreoffice"`, ...) | Calculator handlers, registry, executor pipeline/policy/audit/timeouts, Excel argument handling, Excel create→validate→read with real LibreOffice, legacy smoke script, agent core and both agent endpoints on a scripted fake LLM, settings (defaults, `SOLOMON_*`/`JARVIS_*` names, validation, launcher under the system Python), workspace sandbox attack suite, permission policy matrix and approval gate (`tests/security`, marker `security`), approval flow through the SSE endpoint and `POST /approvals/{id}`, secret redaction with fake secrets, audit file chain/rotation/tamper detection and the API writing every call and decision, API access control on every endpoint (token, `Host`, `Origin`, `Sec-Fetch-Site`) and the token file, model server access (TD-25: Runtime Manager key file, probes with the key, start stopped by an open server; backend client against a keyed server; the real llama-server binary in router mode — no model, no GPU — with the manager's flags: 401 without the key, 403 for a foreign `Origin`, a cross-site `no-cors` request, a `text/plain` POST and a rebinding `Host`, no CORS header on preflights; skipped if llama-server is not built), document engine (task 3.10: all four parsers, Markdown normalisation and processing on documents generated by `tests/document_fixtures.py`; signature checks, ZIP bombs incl. a member lying about its size, archive member and file names that try to leave the storage, upload limits and clean-up through `POST /documents/upload`, storage references outside the root; context builder selection, budgets, citations and errors) |
 | Legacy scripts | `python -m tests.smoke_test`, `python -m tests.excel_tools_smoke_test` | Kept unchanged; still pass |
 
 `run_tests.sh` unsets `PYTHONPATH` and disables pytest plugin auto-loading because the shell sources ROS 2 Jazzy (`~/.bashrc`), whose pytest plugins otherwise break collection inside the venv (TD-23).
@@ -385,6 +389,7 @@ Status: **Implemented**; UI logic is not unit-tested beyond the start-up widget 
 | SQL | All queries parameterised (psycopg `%s`) | — |
 | Secrets | `.env` git-ignored; not logged; not sent to the model | Secret manager, rotation |
 | API access | Loopback bind; per-start bearer token; `Host` allowlist; browser requests (`Origin`, `Sec-Fetch-Site`) refused; rejections audited | Rate limits; protection from processes of the same OS user |
+| Model server access | Loopback bind; per-start key from a 0600 file (not on the command line); `--cors-origins localhost` (foreign `Origin`, cross-site `Sec-Fetch-Site` and non-loopback `Host` get 403); built-in web chat off; checked at every start | Protection from processes of the same OS user; rejections are only in `llama-server.log`, not audited |
 | Network | No internet tools exist | SSRF guard (needed before Phase 6) |
 
 ---

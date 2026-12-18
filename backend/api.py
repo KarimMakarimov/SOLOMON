@@ -42,6 +42,7 @@ from security import audit
 from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
 from security.permissions import Decision, PermissionManager
+from security.secret_file import read_secret_file
 from tools import ToolExecutor, build_default_registry
 
 
@@ -157,12 +158,27 @@ MODEL_NAME = SETTINGS.model_name
 MAX_AGENT_ROUNDS = 25
 MAX_TOOL_CALLS = 20
 
+
+def model_api_key(path) -> str:
+    """llama-server's per-start key, written by the Runtime Manager (TD-25).
+
+    Without the file (model server started by hand, without ``--api-key``)
+    a placeholder is sent, which a server without a key accepts.
+    """
+
+    key = read_secret_file(path)
+    if key is None:
+        logger.warning("No model server key in %s; requests to the model will fail if it requires one", path)
+        return "no-key"
+    return key
+
+
 # Connecting fails within 5 s, so a stopped or restarting model is reported
 # quickly as MODEL_UNAVAILABLE; generation may take up to 300 s as before.
 # No automatic retries: the app offers "Retry" (roadmap 4.4).
 client = OpenAI(
     base_url=MODEL_BASE_URL,
-    api_key="local",
+    api_key=model_api_key(SETTINGS.llama_api_key_file),
     timeout=Timeout(300.0, connect=5.0),
     max_retries=0,
 )

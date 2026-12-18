@@ -22,17 +22,26 @@ CUDA_BIN = "/usr/local/cuda/bin"
 LLAMA_CONTEXT = 8192
 
 
-def load_settings_module():
-    """Load backend/settings.py by path; the backend package is not importable here."""
+def _load_backend_module(name: str, path: Path):
+    """Load a stdlib-only backend file by path; the backend package is not importable here."""
 
-    name = "solomon_settings"
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, BACKEND / "settings.py")
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load_settings_module():
+    return _load_backend_module("solomon_settings", BACKEND / "settings.py")
+
+
+def load_secret_file_module():
+    """``backend/security/secret_file.py``: the same 0600/0700 rules as the API token."""
+
+    return _load_backend_module("solomon_secret_file", BACKEND / "security" / "secret_file.py")
 
 
 @dataclass(frozen=True)
@@ -50,10 +59,16 @@ class RuntimeConfig:
         # on): all layers go to the GPU and the MoE expert weights that do not
         # fit stay in system RAM. Fixed placements were benchmarked (ADR-001):
         # --n-cpu-moe 24 is slower, --n-cpu-moe 14 runs out of VRAM.
+        #
+        # Access (TD-25): the key comes from a 0600 file, never the command
+        # line (other users see it in ps); every path but /health needs it.
+        # --cors-origins localhost refuses browser pages (cross-origin and
+        # DNS-rebinding requests get 403); the built-in web chat is off.
         s = self.settings
         return [
             str(s.llama_server), "-m", str(s.model_path), "--fit", "on",
             "-c", str(LLAMA_CONTEXT), "--host", s.llama_host, "--port", str(s.llama_port),
+            "--api-key-file", str(s.llama_api_key_file), "--cors-origins", "localhost", "--no-webui",
         ]
 
     @property

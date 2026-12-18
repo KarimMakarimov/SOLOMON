@@ -13,6 +13,10 @@ clean PYTHONPATH, for example:
 
 Everything after ``--`` is passed to llama-server unchanged.
 Only one benchmark may run at a time; it needs the GPU and most of the RAM.
+
+Like the Runtime Manager (TD-25), the server gets a key generated for this
+run (from a 0600 file in a private temporary directory) and refuses
+browser pages, so the benchmark does not leave a model open to the browser.
 """
 
 from __future__ import annotations
@@ -21,9 +25,11 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +40,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
+from security.secret_file import new_secret, write_secret_file  # noqa: E402
 from tools import build_default_registry  # noqa: E402
 
 
@@ -84,12 +91,16 @@ TOOL_CASES = [
 ]
 
 
+# Authorization for the benchmark's own llama-server; set in main().
+REQUEST_HEADERS: dict[str, str] = {}
+
+
 def _http_json(url: str, payload: dict | None = None, timeout: float = 10) -> dict:
     data = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **REQUEST_HEADERS},
         method="POST" if payload is not None else "GET",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -262,9 +273,16 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     log_path = args.out / f"{args.name}.server.log"
 
+    key_dir = Path(tempfile.mkdtemp(prefix="solomon-bench-"))  # mode 0700
+    key_file = key_dir / "llama-api-key"
+    key = new_secret()
+    write_secret_file(key_file, key)
+    REQUEST_HEADERS["Authorization"] = f"Bearer {key}"
+
     command = [
         str(args.server), "-m", str(model),
         "--host", "127.0.0.1", "--port", str(args.port),
+        "--api-key-file", str(key_file), "--cors-origins", "localhost", "--no-webui",
         *server_args,
     ]
     env = os.environ.copy()
@@ -337,6 +355,7 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+        shutil.rmtree(key_dir, ignore_errors=True)
 
     report["server_log_facts"] = _log_facts(log_path.read_text(errors="replace"))
     result_path = args.out / f"{args.name}.json"

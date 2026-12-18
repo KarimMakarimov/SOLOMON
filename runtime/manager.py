@@ -13,7 +13,7 @@ from typing import Callable, TextIO
 
 from runtime import checks
 from runtime.checks import Check
-from runtime.config import RuntimeConfig
+from runtime.config import RuntimeConfig, load_secret_file_module
 from runtime.logs import RotatingLog
 from runtime.services import Service, ServiceError, ShutdownAborted
 from runtime.state import RuntimeState, status_file
@@ -140,12 +140,14 @@ class RuntimeManager:
         self.poll_s = SUPERVISE_POLL_S
         self.clock: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], None] = time.sleep
+        self.model_key: str | None = None  # per-start llama-server key (TD-25)
         self.checks = {
             "files": checks.check_files,
             "resources": checks.check_resources,
             "ports": checks.check_ports,
             "postgres": checks.check_postgres,
             "model": checks.check_model_identity,
+            "access": checks.check_model_access,
             **(check_functions or {}),
         }
         log_dir = config.log_dir
@@ -188,13 +190,33 @@ class RuntimeManager:
             more = f" (and {len(failed) - 1} more problem(s) above)" if len(failed) > 1 else ""
             raise StartupFailed("checks", first.message + more, first.hint)
 
+        self._issue_model_key()
         self._start_and_wait(self.llama, "model server")
-        identity = self.checks["model"](self.config)
-        self.reporter.check(identity)
-        if identity.failed:
-            raise StartupFailed("model identity", identity.message, identity.hint)
+        for step, name in (("model identity", "model"), ("model access", "access")):
+            result = self.checks[name](self.config)
+            self.reporter.check(result)
+            if result.failed:
+                raise StartupFailed(step, result.message, result.hint)
 
         self._start_and_wait(self.api, "API")
+
+    def _issue_model_key(self) -> None:
+        """Write a new llama-server key; the server and the backend read it from the file."""
+
+        secret_file = load_secret_file_module()
+        path = self.config.settings.llama_api_key_file
+        key = secret_file.new_secret()
+        try:
+            secret_file.write_secret_file(path, key)
+        except (OSError, secret_file.SecretFileError) as error:
+            raise StartupFailed("model key", f"cannot write {path}: {error}",
+                                "Set SOLOMON_LLAMA_API_KEY_FILE to a file in a private (0700) directory.")
+        self.model_key = key
+
+    def _revoke_model_key(self) -> None:
+        if self.model_key is not None:
+            load_secret_file_module().remove_secret_file(self.config.settings.llama_api_key_file, self.model_key)
+            self.model_key = None
 
     def _start_and_wait(self, service: Service, step: str) -> None:
         self.reporter.say(f"Starting {service.name}…")
@@ -330,6 +352,7 @@ class RuntimeManager:
             service.close()
         self.started.clear()
         self.state.remove()
+        self._revoke_model_key()
 
     def run(self) -> int:
         try:

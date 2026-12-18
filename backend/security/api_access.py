@@ -17,66 +17,32 @@ Every HTTP request passes three checks, in this order:
    -- 401 otherwise. Only ``GET``/``HEAD /health`` is open.
 
 The token is random per server start (``secrets.token_urlsafe(32)``) and is
-written with mode 0600 into a 0700 directory (default
-``$XDG_RUNTIME_DIR/solomon/api-token``); the Flutter app reads it from
-there. Rejections are audited, at most ``AUDIT_BURST`` per minute (the rest
+written by ``security/secret_file.py`` with mode 0600 into a 0700 directory
+(default ``$XDG_RUNTIME_DIR/solomon/api-token``); the Flutter app reads it
+from there. Rejections are audited, at most ``AUDIT_BURST`` per minute (the rest
 are counted) so a page cannot rotate the audit log away.
 """
 
 from __future__ import annotations
 
 import hmac
-import os
-import secrets
-import stat
 import threading
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import audit
+from .secret_file import SecretFileError, new_secret, read_secret_file, remove_secret_file, write_secret_file
 
 OPEN_PATHS = frozenset({("GET", "/health"), ("HEAD", "/health")})
 AUDIT_BURST = 20
 AUDIT_WINDOW_S = 60.0
 
 
-class TokenFileError(RuntimeError):
-    pass
-
-
-def _check_private_dir(directory: Path) -> None:
-    info = os.lstat(directory)
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise TokenFileError(f"{directory} must be a real directory.")
-    if info.st_uid != os.getuid():
-        raise TokenFileError(f"{directory} is not owned by the current user.")
-    if info.st_mode & 0o077:
-        raise TokenFileError(f"{directory} must not be accessible to other users (mode 0700).")
-
-
-def write_token_file(path: Path, token: str) -> None:
-    """Atomically write ``token`` to ``path`` (mode 0600, parent 0700)."""
-
-    path = Path(path)
-    directory = path.parent
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_private_dir(directory)
-    temporary = directory / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}"
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        os.write(fd, (token + "\n").encode("ascii"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temporary, path)
-
-
-def read_token_file(path: Path) -> str | None:
-    try:
-        return Path(path).read_text(encoding="ascii").strip() or None
-    except (OSError, UnicodeDecodeError):
-        return None
+# The file helpers are shared with the Runtime Manager's model server key.
+TokenFileError = SecretFileError
+write_token_file = write_secret_file
+read_token_file = read_secret_file
 
 
 def _allowed_hosts(api_host: str, api_port: int) -> frozenset[str]:
@@ -102,8 +68,8 @@ class ApiAccess:
         return cls(settings.api_host, settings.api_port, settings.api_token_file)
 
     def issue(self) -> str:
-        token = secrets.token_urlsafe(32)
-        write_token_file(self.token_file, token)
+        token = new_secret()
+        write_secret_file(self.token_file, token)
         self.token = token
         return token
 
@@ -111,11 +77,8 @@ class ApiAccess:
         """Forget the token; delete the file only if it still holds our token."""
 
         token, self.token = self.token, None
-        if token is not None and read_token_file(self.token_file) == token:
-            try:
-                self.token_file.unlink()
-            except OSError:
-                pass
+        if token is not None:
+            remove_secret_file(self.token_file, token)
 
     # -- checks ---------------------------------------------------------
 

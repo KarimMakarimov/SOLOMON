@@ -1,4 +1,4 @@
-"""Pre-start checks: configuration, resources, ports, PostgreSQL, model identity.
+"""Pre-start checks: configuration, resources, ports, PostgreSQL, model identity and access.
 
 Every check returns :class:`Check` results instead of raising, so the manager
 (and later ``solomon doctor``, roadmap 4.3) can report all of them. A result
@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 
-from runtime.config import RuntimeConfig
+from runtime.config import RuntimeConfig, load_secret_file_module
+from runtime.services import http_status
 
 GiB = 1024 ** 3
 MIN_FREE_DISK = 2 * GiB          # below this the start stops (owner decision)
@@ -246,17 +247,25 @@ def check_postgres(config: RuntimeConfig, *, run: Callable = subprocess.run) -> 
 
 # --------------------------------------------------------------- model identity
 
-def fetch_json(url: str, timeout: float = 5) -> dict:
-    with urllib.request.urlopen(url, timeout=timeout) as response:
+def model_auth_headers(config: RuntimeConfig) -> dict[str, str]:
+    """``Authorization`` for llama-server from the per-start key file; empty if missing."""
+
+    key = load_secret_file_module().read_secret_file(config.settings.llama_api_key_file)
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def fetch_json(url: str, headers: dict[str, str] | None = None, timeout: float = 5) -> dict:
+    request = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read())
 
 
-def check_model_identity(config: RuntimeConfig, *, fetch: Callable[[str], dict] = fetch_json) -> Check:
+def check_model_identity(config: RuntimeConfig, *, fetch: Callable[..., dict] = fetch_json) -> Check:
     """The model server must have loaded the configured file (owner decision: ``/props`` path)."""
 
     expected = config.settings.model_path
     try:
-        props = fetch(f"{config.llama_url}/props")
+        props = fetch(f"{config.llama_url}/props", headers=model_auth_headers(config))
     except (OSError, ValueError, urllib.error.URLError) as error:
         return Check("model identity", "fail", f"cannot read {config.llama_url}/props: {error}")
     loaded = props.get("model_path")
@@ -266,3 +275,29 @@ def check_model_identity(config: RuntimeConfig, *, fetch: Callable[[str], dict] 
     if os.path.realpath(loaded) != os.path.realpath(expected):
         return Check("model identity", "fail", f"loaded {loaded}, expected {expected}")
     return Check("model identity", "ok", expected.name)
+
+
+# ---------------------------------------------------------------- model access
+
+# Any cross-site origin will do: llama-server's --cors-origins localhost
+# accepts only the server's own origin.
+FOREIGN_ORIGIN = "http://attacker.invalid"
+
+
+def check_model_access(config: RuntimeConfig, *, status: Callable[..., int] = http_status) -> Check:
+    """llama-server must refuse callers without the key and requests from web pages (TD-25).
+
+    Verifies the running server, not only the command line: an old llama.cpp
+    build or a changed flag would otherwise leave the model open silently.
+    """
+
+    url = f"{config.llama_url}/v1/models"
+    hint = "Update llama.cpp (needs --api-key-file and --cors-origins) and check runtime/config.py."
+    without_key = status(url)
+    if without_key != 401:
+        return Check("model access", "fail", f"{url} answered HTTP {without_key} without the key, expected 401", hint)
+    from_page = status(url, {**model_auth_headers(config), "Origin": FOREIGN_ORIGIN})
+    if from_page != 403:
+        return Check("model access", "fail",
+                     f"{url} answered HTTP {from_page} to a cross-origin request, expected 403", hint)
+    return Check("model access", "ok", "key required; browser pages refused")

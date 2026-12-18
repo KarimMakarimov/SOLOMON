@@ -16,6 +16,7 @@ read by ``database.py``; they are not part of this module.
 | ``llama_host`` | ``SOLOMON_LLAMA_HOST`` | ``127.0.0.1`` |
 | ``llama_port`` | ``SOLOMON_LLAMA_PORT`` | ``8080`` |
 | ``llama_dir`` | ``SOLOMON_LLAMA_DIR`` | ``~/Projects/llama.cpp`` |
+| ``llama_api_key_file`` | ``SOLOMON_LLAMA_API_KEY_FILE`` | ``$XDG_RUNTIME_DIR/solomon/llama-api-key``, else ``~/.local/state/solomon/llama-api-key`` |
 | ``model_path`` | ``SOLOMON_MODEL_PATH`` | ``<root>/models/gpt-oss-20b-MXFP4.gguf`` |
 | ``model_base_url`` | ``SOLOMON_MODEL_BASE_URL`` | ``http://<llama_host>:<llama_port>/v1`` |
 | ``model_name`` | ``SOLOMON_MODEL_NAME`` | ``local-model`` |
@@ -39,6 +40,10 @@ read by ``database.py``; they are not part of this module.
 | ``llm_queue_timeout_s`` | ``SOLOMON_LLM_QUEUE_TIMEOUT_S`` | ``120`` (wait for the model, then ``MODEL_BUSY``) |
 
 ``<root>`` is the repository root (the parent of ``backend/``).
+
+The model server key is written per start by the Runtime Manager
+(``runtime/``) and read by the backend's model client; only its path is
+passed in the environment.
 
 Tool permission policy (roadmap 3.3; see ``security/permissions.py``):
 
@@ -82,6 +87,7 @@ class Settings:
     llama_host: str
     llama_port: int
     llama_dir: Path
+    llama_api_key_file: Path
     model_path: Path
     model_base_url: str
     model_name: str
@@ -204,17 +210,24 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
-def default_api_token_file(environ: Mapping[str, str]) -> Path:
-    """Per-user runtime directory (tmpfs, cleared at logout) when available.
-
-    The Flutter client (``frontend/lib/api_auth.dart``) uses the same rule.
-    """
+def _runtime_file(environ: Mapping[str, str], name: str) -> Path:
+    """Per-user runtime directory (tmpfs, cleared at logout) when available."""
 
     runtime = environ.get("XDG_RUNTIME_DIR", "").strip()
     if runtime and Path(runtime).is_absolute():
-        return Path(runtime) / "solomon" / "api-token"
+        return Path(runtime) / "solomon" / name
     home = environ.get("HOME", "").strip() or str(Path.home())
-    return Path(home) / ".local" / "state" / "solomon" / "api-token"
+    return Path(home) / ".local" / "state" / "solomon" / name
+
+
+def default_api_token_file(environ: Mapping[str, str]) -> Path:
+    """The Flutter client (``frontend/lib/api_auth.dart``) uses the same rule."""
+
+    return _runtime_file(environ, "api-token")
+
+
+def default_llama_api_key_file(environ: Mapping[str, str]) -> Path:
+    return _runtime_file(environ, "llama-api-key")
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
@@ -240,6 +253,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         llama_host=llama_host,
         llama_port=llama_port,
         llama_dir=read.path("LLAMA_DIR", Path.home() / "Projects" / "llama.cpp"),
+        llama_api_key_file=read.path("LLAMA_API_KEY_FILE", default_llama_api_key_file(environ)),
         model_path=read.path("MODEL_PATH", PROJECT_ROOT / "models" / "gpt-oss-20b-MXFP4.gguf"),
         model_base_url=read.url(
             "MODEL_BASE_URL", f"http://{_url_host(llama_host)}:{llama_port}/v1"

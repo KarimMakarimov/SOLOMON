@@ -35,9 +35,10 @@ class Section:
     checks: list[Check]
 
 
-def get_json(url: str, timeout: float = 5) -> tuple[int, dict]:
+def get_json(url: str, timeout: float = 5, headers: dict[str, str] | None = None) -> tuple[int, dict]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"{}")
     except urllib.error.HTTPError as error:
         try:
@@ -54,7 +55,7 @@ def check_services(
     config: RuntimeConfig,
     *,
     in_use: Callable[[str, int], bool] = checks.port_in_use,
-    fetch: Callable[[str], tuple[int, dict]] = get_json,
+    fetch: Callable[..., tuple[int, dict]] = get_json,
 ) -> list[Check]:
     s = config.settings
     results = []
@@ -65,7 +66,9 @@ def check_services(
         status, _ = fetch(f"{config.llama_url}/health")
         if status == 200:
             results.append(Check("model server", "ok", f"running at {config.llama_url}"))
-            results.append(checks.check_model_identity(config, fetch=lambda url: fetch(url)[1]))
+            # /props needs the per-start key since TD-25; /health stays open.
+            results.append(checks.check_model_identity(
+                config, fetch=lambda url, headers=None: fetch(url, headers=headers)[1]))
         elif status == 503:
             results.append(Check("model server", "warn", "running, model still loading"))
         else:

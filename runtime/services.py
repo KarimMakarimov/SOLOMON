@@ -134,9 +134,10 @@ class Service:
         return read_tail(self.log_path, lines)
 
 
-def http_status(url: str) -> int:
+def http_status(url: str, headers: dict[str, str] | None = None) -> int:
     try:
-        with urllib.request.urlopen(url, timeout=3) as response:
+        request = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(request, timeout=3) as response:
             return response.status
     except urllib.error.HTTPError as error:
         return error.code

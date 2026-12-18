@@ -39,17 +39,21 @@ def settings(tmp_path: Path, **overrides) -> SimpleNamespace:
     return SimpleNamespace(**values)
 
 
-def model_server(health=200, props=None):
+def model_server(health=200, props=None, props_status=200):
     props = {"model_path": "/models/gpt-oss-20b-MXFP4.gguf", "total_slots": 1,
              "default_generation_settings": {"n_ctx": 8192}} if props is None else props
 
-    def get(url, timeout=2.0):
+    def get(url, timeout=2.0, headers=None):
+        get.headers[url.rsplit("/", 1)[-1]] = headers
         if health is None:
             return None, None
         if url.endswith("/health"):
             return health, {"status": "ok"} if health == 200 else {"error": {"message": "Loading model"}}
+        if props_status != 200:
+            return props_status, {"error": {"code": props_status, "message": "Invalid API Key"}}
         return 200, props
 
+    get.headers = {}
     return get
 
 
@@ -99,6 +103,12 @@ class FakeAudit:
 
 
 def collect(tmp_path, **overrides):
+    arguments = collect_arguments(tmp_path)
+    arguments.update(overrides)
+    return system_status.collect(settings(tmp_path), **arguments)
+
+
+def collect_arguments(tmp_path):
     audit_path = tmp_path / "logs" / "audit.jsonl"
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     audit_path.write_text("{}\n")
@@ -110,8 +120,7 @@ def collect(tmp_path, **overrides):
         token_active=True, consistency={"consistent": True}, gpu=lambda: None,
         get=model_server(), meminfo=meminfo(), disk_usage=disk(100 * GiB), clock=lambda: 1065.0,
     )
-    arguments.update(overrides)
-    return system_status.collect(settings(tmp_path), **arguments)
+    return arguments
 
 
 def by_id(report):
@@ -161,6 +170,27 @@ def test_model_states(tmp_path, get, state, summary):
     assert by_id(report)["model"]["state"] == state
     assert by_id(report)["model"]["summary"] == summary
     assert report["status"] == state
+
+
+def test_props_is_read_with_the_model_server_key(tmp_path):
+    # TD-25 (merged in phase 5): llama-server requires its per-start key on /props.
+    from security.secret_file import write_secret_file
+
+    key_file = tmp_path / "run" / "solomon" / "llama-api-key"
+    write_secret_file(key_file, "model-key")
+    get = model_server()
+    report = system_status.collect(settings(tmp_path, llama_api_key_file=key_file), **{
+        **collect_arguments(tmp_path), "get": get})
+
+    assert by_id(report)["model"]["details"]["context_tokens"] == 8192
+    assert get.headers["props"] == {"Authorization": "Bearer model-key"}
+    assert "model-key" not in json.dumps(report)
+
+
+def test_refused_key_is_an_error(tmp_path):
+    report = collect(tmp_path, get=model_server(props_status=401))
+    assert by_id(report)["model"]["state"] == "error"
+    assert by_id(report)["model"]["summary"] == "model server refused SOLOMON's key; restart SOLOMON"
 
 
 def test_model_queue_is_shown(tmp_path):

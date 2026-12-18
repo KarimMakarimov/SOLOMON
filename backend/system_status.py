@@ -71,11 +71,12 @@ def _gib(value: float) -> float:
 # ----------------------------------------------------------------- probes
 
 
-def http_json(url: str, timeout: float = 2.0) -> tuple[int | None, Any]:
+def http_json(url: str, timeout: float = 2.0, headers: dict[str, str] | None = None) -> tuple[int | None, Any]:
     """``(status, body)``; status ``None`` when nothing answers."""
 
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"null")
     except urllib.error.HTTPError as error:
         try:
@@ -84,6 +85,16 @@ def http_json(url: str, timeout: float = 2.0) -> tuple[int | None, Any]:
             return error.code, None
     except (OSError, ValueError):
         return None, None
+
+
+def model_auth_headers(settings) -> dict[str, str]:
+    """``Authorization`` with the key file the Runtime Manager writes; empty without it."""
+
+    from security.secret_file import read_secret_file
+
+    path = getattr(settings, "llama_api_key_file", None)
+    key = read_secret_file(path) if path else None
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 
 def read_meminfo(path: Path = Path("/proc/meminfo")) -> dict[str, int]:
@@ -177,7 +188,12 @@ def model_component(settings, *, gateway, runtime: dict[str, Any] | None, get=ht
         component.summary = f"model server answered HTTP {status}"
         return component
 
-    _, props = get(f"{base}/props")
+    # /props needs llama-server's per-start key (TD-25); /health stays open.
+    props_status, props = get(f"{base}/props", headers=model_auth_headers(settings))
+    if props_status in (401, 403):
+        component.state = "error"
+        component.summary = "model server refused SOLOMON's key; restart SOLOMON"
+        return component
     props = props if isinstance(props, dict) else {}
     loaded = Path(str(props.get("model_path") or "")).name or None
     generation = props.get("default_generation_settings") or {}

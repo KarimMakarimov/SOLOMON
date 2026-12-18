@@ -99,7 +99,7 @@ def test_model_server_that_keeps_crashing_is_given_up_and_the_api_stays(tmp_path
     manager, out = build(tmp_path, fake_server, gui=False)
     fast_policies(manager)
     manager.start()
-    manager.llama.command = [*manager.llama.command[:3], "crash", manager.llama.command[4]]
+    manager.llama.command = [*manager.llama.command[:3], "crash", *manager.llama.command[4:]]
     try:
         supervise_until(manager, lambda: "llama-server" in manager.given_up,
                         on_first_tick=lambda: kill(manager.llama))
@@ -228,7 +228,7 @@ def test_runtime_log_is_rotated(tmp_path, fake_server):
 # ------------------------------------------------------------------------ doctor
 
 def answers(mapping):
-    return lambda url: next((value for key, value in mapping.items() if url.endswith(key)), (0, {}))
+    return lambda url, headers=None: next((value for key, value in mapping.items() if url.endswith(key)), (0, {}))
 
 
 def services_report(tmp_path, *, ports=(), fetch=None, token_mode=None):
@@ -259,10 +259,15 @@ def test_doctor_services_when_everything_runs(tmp_path):
     s.api_token_file.write_text("t")
     s.api_token_file.chmod(0o600)
 
-    def fetch_by_port(url):
+    from security.secret_file import write_secret_file
+    write_secret_file(s.llama_api_key_file, "model-key")
+    sent = {}
+
+    def fetch_by_port(url, headers=None):
         if f":{s.llama_port}/health" in url:
             return 200, {}
         if url.endswith("/props"):
+            sent["props"] = headers
             return 200, {"model_path": str(s.model_path)}
         return 200, {"application": "SOLOMON", "database": "connected", "model": "model"}
 
@@ -272,6 +277,8 @@ def test_doctor_services_when_everything_runs(tmp_path):
         "model server": "ok", "model identity": "ok", "API": "ok", "API token": "ok",
     }
     assert report["API"].message == "running; database connected; model model"
+    # since TD-25 /props needs the per-start key (merged with 4.3 in phase 5)
+    assert sent["props"] == {"Authorization": "Bearer model-key"}
 
 
 def test_doctor_services_problems(tmp_path):
@@ -281,7 +288,7 @@ def test_doctor_services_problems(tmp_path):
     s.api_token_file.write_text("t")
     s.api_token_file.chmod(0o644)
 
-    def fetch(url):
+    def fetch(url, headers=None):
         if f":{s.llama_port}/" in url:
             return 404, {}  # something else on the model port
         return 503, {"detail": "Database connection failed."}
@@ -298,7 +305,7 @@ def test_doctor_loading_model_is_a_warning(tmp_path):
     port = config.settings.llama_port
 
     report = {c.name: c for c in doctor.check_services(
-        config, in_use=lambda h, p: p == port, fetch=lambda url: (503, {"error": "Loading model"}))}
+        config, in_use=lambda h, p: p == port, fetch=lambda url, headers=None: (503, {"error": "Loading model"}))}
 
     assert report["model server"].status == "warn"
 

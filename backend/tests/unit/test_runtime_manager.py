@@ -11,6 +11,7 @@ import io
 import json
 import os
 import signal
+import stat
 import socket
 import subprocess
 import sys
@@ -55,6 +56,7 @@ def make_settings(tmp_path: Path, **overrides) -> SimpleNamespace:
         llama_host="127.0.0.1", llama_port=free_port(), api_host="127.0.0.1", api_port=free_port(),
         storage_root=tmp_path / "storage", log_dir=tmp_path / "logs",
         api_token_file=tmp_path / "run" / "api-token",
+        llama_api_key_file=tmp_path / "run" / "solomon" / "llama-api-key",
     )
     values.update(overrides)
     settings = SimpleNamespace(**values)
@@ -82,7 +84,7 @@ def make_config(tmp_path: Path, **overrides) -> RuntimeConfig:
 
 FAKE_SERVER = textwrap.dedent('''
     import http.server, json, signal, sys, time
-    port, mode, model = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+    port, mode, model, key_file = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
     print("fake server starting", mode, flush=True)
     if mode == "crash":
         print("error loading model: broken file", flush=True)
@@ -90,10 +92,24 @@ FAKE_SERVER = textwrap.dedent('''
     if mode == "stubborn":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     started = time.monotonic()
+    def refused(handler):
+        # Like llama-server with --api-key-file and --cors-origins localhost.
+        if handler.path == "/health" or not key_file or mode == "open":
+            return None
+        if handler.headers.get("Origin"):
+            return 403
+        with open(key_file) as file:
+            key = file.read().strip()
+        return None if handler.headers.get("Authorization") == "Bearer " + key else 401
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/props":
+            code = refused(self)
+            if code:
+                body = b'{"error": "refused"}'
+            elif self.path == "/props":
                 body, code = json.dumps({"model_path": model}).encode(), 200
+            elif self.path == "/v1/models":
+                body, code = b'{"data": []}', 200
             elif mode == "never-ready" or time.monotonic() - started < 0.3:
                 body, code = b'{"error": "Loading model"}', 503
             else:
@@ -111,7 +127,8 @@ FAKE_SERVER = textwrap.dedent('''
 def fake_server(tmp_path):
     script = tmp_path / "fake_server.py"
     script.write_text(FAKE_SERVER)
-    return lambda port, mode="ok", model="": [sys.executable, str(script), str(port), mode, model]
+    return lambda port, mode="ok", model="", key_file="": [
+        sys.executable, str(script), str(port), mode, model, str(key_file)]
 
 
 def ok_checks(**replace):
@@ -121,6 +138,7 @@ def ok_checks(**replace):
         "ports": lambda config: [Check("ports", "ok", "free")],
         "postgres": lambda config: Check("PostgreSQL", "ok", "connected"),
         "model": lambda config: Check("model identity", "ok", "model.gguf"),
+        "access": lambda config: Check("model access", "ok", "key required; browser pages refused"),
     }
     functions.update(replace)
     return functions
@@ -133,7 +151,7 @@ def build(tmp_path, fake_server, *, gui=True, llama_mode="ok", api_mode="ok", ch
     reporter.open()
     manager = RuntimeManager(config, reporter, gui=gui, check_functions=checks_ or ok_checks())
     s = config.settings
-    manager.llama.command = fake_server(s.llama_port, llama_mode, str(s.model_path))
+    manager.llama.command = fake_server(s.llama_port, llama_mode, str(s.model_path), s.llama_api_key_file)
     manager.api.command = fake_server(s.api_port, api_mode)
     manager.llama.health_timeout_s, manager.api.health_timeout_s = timeouts
     manager.llama.poll_s = manager.api.poll_s = 0.1
@@ -204,6 +222,124 @@ def test_wrong_model_stops_the_model_server(tmp_path, fake_server):
     assert "Start-up stopped at step 'model identity': loaded /other.gguf, expected model.gguf" in lines(out)
     assert manager.api.process is None
     assert_all_stopped(manager)
+
+
+# ------------------------------------------------------ model server key (TD-25)
+
+def test_llama_command_reads_the_key_from_a_file_and_refuses_browsers(tmp_path):
+    config = make_config(tmp_path)
+    command = config.llama_command
+
+    assert command[command.index("--api-key-file") + 1] == str(config.settings.llama_api_key_file)
+    assert command[command.index("--cors-origins") + 1] == "localhost"
+    assert "--no-webui" in command
+    assert "--api-key" not in command  # a key on the command line is visible to every user in ps
+    # The model parameters are unchanged (ADR-001).
+    assert command[3:7] == ["--fit", "on", "-c", "8192"]
+
+
+def test_start_issues_a_private_key_the_probes_use_and_shutdown_removes_it(tmp_path, fake_server):
+    seen = {}
+
+    def access(config):
+        path = config.settings.llama_api_key_file
+        seen["key"] = path.read_text().strip()
+        seen["file_mode"] = stat.S_IMODE(path.stat().st_mode)
+        seen["dir_mode"] = stat.S_IMODE(path.parent.stat().st_mode)
+        return checks.check_model_access(config)
+
+    # The real identity and access checks run against a server that enforces the key.
+    real = ok_checks(model=checks.check_model_identity, access=access)
+    manager, out = build(tmp_path, fake_server, checks_=real)
+
+    assert manager.run() == 0
+
+    text = lines(out)
+    assert "[OK  ] model identity: model.gguf" in text
+    assert "[OK  ] model access: key required; browser pages refused" in text
+    assert len(seen["key"]) >= 40 and seen["file_mode"] == 0o600 and seen["dir_mode"] == 0o700
+    assert seen["key"] not in out.getvalue()
+    assert seen["key"] not in (tmp_path / "logs" / "runtime.log").read_text()
+    assert not manager.config.settings.llama_api_key_file.exists()
+    assert manager.model_key is None
+
+
+def test_each_start_gets_a_new_key(tmp_path, fake_server):
+    keys = []
+
+    def remember(config):
+        keys.append(config.settings.llama_api_key_file.read_text().strip())
+        return Check("model access", "ok", "fine")
+
+    manager, _ = build(tmp_path, fake_server, checks_=ok_checks(access=remember))
+    assert manager.run() == 0
+    assert manager.run() == 0
+    assert len(keys) == 2 and keys[0] != keys[1]
+
+
+def test_open_model_server_stops_the_start(tmp_path, fake_server):
+    manager, out = build(tmp_path, fake_server, llama_mode="open",
+                         checks_=ok_checks(access=checks.check_model_access))
+
+    assert manager.run() == 1
+
+    url = f"{manager.config.llama_url}/v1/models"
+    assert f"Start-up stopped at step 'model access': {url} answered HTTP 200 without the key, expected 401" in lines(out)
+    assert manager.api.process is None
+    assert_all_stopped(manager)
+    assert not manager.config.settings.llama_api_key_file.exists()
+
+
+def test_key_file_in_a_shared_directory_starts_nothing(tmp_path, fake_server):
+    manager, out = build(tmp_path, fake_server)
+    shared = manager.config.settings.llama_api_key_file.parent
+    shared.mkdir(parents=True)
+    shared.chmod(0o777)
+
+    assert manager.run() == 1
+
+    text = lines(out)
+    assert any(line.startswith("Start-up stopped at step 'model key': cannot write") for line in text)
+    assert "  → Set SOLOMON_LLAMA_API_KEY_FILE to a file in a private (0700) directory." in text
+    assert manager.llama.process is None and manager.api.process is None
+
+
+def test_shutdown_keeps_a_key_written_by_a_newer_start(tmp_path, fake_server):
+    manager, _ = build(tmp_path, fake_server, gui=False)
+    manager.start()
+    path = manager.config.settings.llama_api_key_file
+    path.write_text("newer-key\n")
+    manager.shutdown()
+    assert path.read_text() == "newer-key\n"
+
+
+@pytest.mark.parametrize(
+    ("without_key", "from_page", "status", "message"),
+    [
+        (401, 403, "ok", "key required; browser pages refused"),
+        (200, 403, "fail", "answered HTTP 200 without the key, expected 401"),
+        (0, 403, "fail", "answered HTTP 0 without the key, expected 401"),
+        (401, 200, "fail", "answered HTTP 200 to a cross-origin request, expected 403"),
+        (401, 401, "fail", "answered HTTP 401 to a cross-origin request, expected 403"),
+    ],
+)
+def test_check_model_access(tmp_path, without_key, from_page, status, message):
+    config = make_config(tmp_path)
+    key_file = config.settings.llama_api_key_file
+    key_file.parent.mkdir(parents=True, mode=0o700)
+    key_file.write_text("the-key\n")
+    requests = []
+
+    def probe(url, headers=None):
+        requests.append((url, headers))
+        return without_key if headers is None else from_page
+
+    result = checks.check_model_access(config, status=probe)
+
+    assert result.status == status and result.message.endswith(message)
+    assert requests[0] == (f"{config.llama_url}/v1/models", None)
+    if len(requests) > 1:
+        assert requests[1][1] == {"Authorization": "Bearer the-key", "Origin": checks.FOREIGN_ORIGIN}
 
 
 def test_api_that_never_gets_healthy_times_out_and_both_stop(tmp_path, fake_server):
@@ -404,12 +540,23 @@ def test_model_identity(tmp_path):
     link = tmp_path / "link.gguf"
     link.symlink_to(model)
 
-    assert checks.check_model_identity(config, fetch=lambda url: {"model_path": str(link)}).status == "ok"
-    wrong = checks.check_model_identity(config, fetch=lambda url: {"model_path": "/models/other.gguf"})
-    assert wrong.failed and wrong.message == f"loaded /models/other.gguf, expected {model}"
-    assert checks.check_model_identity(config, fetch=lambda url: {}).failed
+    key_file = config.settings.llama_api_key_file
+    key_file.parent.mkdir(parents=True, mode=0o700)
+    key_file.write_text("the-key\n")
+    requests = []
 
-    def down(url):
+    def props(url, headers):
+        requests.append((url, headers))
+        return {"model_path": str(link)}
+
+    assert checks.check_model_identity(config, fetch=props).status == "ok"
+    # /props needs the key once llama-server has one (only /health is public).
+    assert requests == [(f"{config.llama_url}/props", {"Authorization": "Bearer the-key"})]
+    wrong = checks.check_model_identity(config, fetch=lambda url, headers: {"model_path": "/models/other.gguf"})
+    assert wrong.failed and wrong.message == f"loaded /models/other.gguf, expected {model}"
+    assert checks.check_model_identity(config, fetch=lambda url, headers: {}).failed
+
+    def down(url, headers):
         raise OSError("connection refused")
 
     assert "cannot read" in checks.check_model_identity(config, fetch=down).message

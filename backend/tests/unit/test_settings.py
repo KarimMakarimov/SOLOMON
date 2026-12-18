@@ -35,6 +35,20 @@ def test_defaults_match_the_values_used_before_task_3_1():
     assert s.log_dir == PROJECT_ROOT / "logs"
 
 
+def test_model_server_key_file_defaults(tmp_path):
+    runtime = load_settings({"XDG_RUNTIME_DIR": "/run/user/1000", "HOME": "/home/u"})
+    assert runtime.llama_api_key_file == Path("/run/user/1000/solomon/llama-api-key")
+    assert runtime.api_token_file.parent == runtime.llama_api_key_file.parent
+    assert load_settings({"HOME": str(tmp_path)}).llama_api_key_file == (
+        tmp_path / ".local" / "state" / "solomon" / "llama-api-key"
+    ).resolve()
+    custom = tmp_path / "key"
+    s = load_settings({"SOLOMON_LLAMA_API_KEY_FILE": str(custom)})
+    assert s.llama_api_key_file == custom.resolve()
+    # Only the path reaches child processes, never the key.
+    assert s.to_environment()["SOLOMON_LLAMA_API_KEY_FILE"] == str(custom.resolve())
+
+
 def test_default_upload_limit_matches_document_processor():
     from document_engine.document_processor import DEFAULT_MAX_FILE_SIZE
 
@@ -182,14 +196,19 @@ def test_runtime_manager_loads_settings_with_the_system_python(tmp_path):
     script = (
         "import json, sys\n"
         f"sys.path.insert(0, {str(PROJECT_ROOT)!r})\n"
-        "from runtime.config import load_config\n"
+        "from runtime.config import load_config, load_secret_file_module\n"
         "c = load_config()\n"
-        "print(json.dumps({'llama': c.llama_command[-4:], 'api': c.api_command[-4:],"
+        "secret_file = load_secret_file_module()\n"
+        "secret_file.write_secret_file(c.settings.llama_api_key_file, 'k')\n"
+        "print(json.dumps({'llama': c.llama_command[c.llama_command.index('--host'):], 'api': c.api_command[-4:],"
+        " 'key': secret_file.read_secret_file(c.settings.llama_api_key_file),"
         " 'llama_url': c.llama_url, 'api_url': c.api_url, 'log_dir': str(c.log_dir),"
         " 'child_port': c.environment['SOLOMON_API_PORT'], 'pythonpath': 'PYTHONPATH' in c.environment}))\n"
     )
+    key_file = tmp_path / "run" / "llama-api-key"
     environment = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": "/opt/ros/lib",
-                   "SOLOMON_API_PORT": "9001", "SOLOMON_LOG_DIR": str(tmp_path / "logs")}
+                   "SOLOMON_API_PORT": "9001", "SOLOMON_LOG_DIR": str(tmp_path / "logs"),
+                   "SOLOMON_LLAMA_API_KEY_FILE": str(key_file)}
 
     completed = subprocess.run(
         [str(SYSTEM_PYTHON), "-I", "-c", script],
@@ -200,7 +219,9 @@ def test_runtime_manager_loads_settings_with_the_system_python(tmp_path):
 
     result = json.loads(completed.stdout)
     assert result == {
-        "llama": ["--host", "127.0.0.1", "--port", "8080"],
+        "llama": ["--host", "127.0.0.1", "--port", "8080", "--api-key-file", str(key_file),
+                  "--cors-origins", "localhost", "--no-webui"],
+        "key": "k",
         "api": ["--host", "127.0.0.1", "--port", "9001"],
         "llama_url": "http://127.0.0.1:8080",
         "api_url": "http://127.0.0.1:9001",

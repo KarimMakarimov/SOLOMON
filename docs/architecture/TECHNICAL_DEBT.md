@@ -39,7 +39,7 @@
 | TD-22 | Source-marker spoofing in document Markdown — **mitigated in 3.10** | S3 | Documents / Security | 7 |
 | TD-23 | ROS 2 `PYTHONPATH` leaks into SOLOMON Python processes | S2 | Runtime | ✅ resolved in 4.2 |
 | TD-24 | Excel tools let semantically wrong formulas pass validation — **resolved in 2.6** | S1 | Excel / Agent | 2–5 |
-| TD-25 | llama-server runs without API key and with permissive CORS | S2 | Security / Runtime | 3–4 |
+| TD-25 | llama-server runs without API key and with permissive CORS — **resolved** (per-start key from the Runtime Manager) | S2 | Security / Runtime | ✅ 4 |
 | TD-26 | Approval wait does not notice client disconnects; model may re-ask after a denial | S3 | Agent / UX | 3–4 |
 
 ---
@@ -217,6 +217,10 @@
 - **Verified:** llama-server logs `no API key is set and CORS allows all origins`. It binds to 127.0.0.1.
 - **Suspected:** any web page in the user's browser could send requests to the local model (resource use, prompt access). Needs a test.
 - **Fix:** start llama-server with an API key generated per launch by the Runtime Manager (backend passes it in the OpenAI client); restrict CORS.
+
+> **Resolution (2026-12-17):** exposure verified first on the same llama.cpp build (`1a7536af0`) without the new flags: `GET /v1/models` with `Origin: http://evil.example` answered 200 with `Access-Control-Allow-Origin: http://evil.example`, so any page could read responses and run completions; a rebinding `Host` was accepted too. Now (owner decisions: key in a file, built-in web chat off) the Runtime Manager writes a per-start key with `backend/security/secret_file.py` (shared with the API token: 0600 file, 0700 directory) to `SOLOMON_LLAMA_API_KEY_FILE` and starts llama-server with `--api-key-file`, `--cors-origins localhost` and `--no-webui` — the key never appears on the command line (visible to all users in `ps`) or in the environment; only the path is passed. `/health` stays open for the health wait; `/props` (model identity) is read with the key. A new start step checks the running server: 401 without the key and 403 for a foreign `Origin`, else the start stops. The backend's OpenAI client (`api.client`, used by `loaded_model()` and the agent loop) reads the key from the file; `scripts/benchmark_llm.py` gives its own private server a per-run key and the same flags. Model parameters are unchanged. Verified live with GPT-OSS-20B: 401 without the key for `/v1/models`, `/v1/chat/completions` and `/props`; 403 for a cross-origin `fetch`, a `text/plain` "simple" POST and a rebinding `Host`; preflights get no CORS header; `/` is 404; the key is not in `ps`; `/health` of the API reports the model and a streamed temporary chat answered; the key file is gone after shutdown. Remaining: other processes of the same OS user can read the key (same threat model as the API token, TD-09); llama-server's rejections are logged in `llama-server.log` only, not in the audit trail.
+>
+> **Merged onto 4.3–4.5 (2026-12-18, branch `phase5/context-manager`):** the work above was written on top of 4.2. Merging it found two callers from 4.3/4.5 that read `/props` without the key and would have broken silently: `solomon doctor` (model identity → 401) and `GET /system/status` (System screen without the loaded file and context size). Both now send the key; a refused key is reported as an error. Tests added for both.
 
 ### TD-26 — Approval wait does not notice client disconnects; model may re-ask after a denial (S3)
 - **Verified (e2e 2026-12-17, GPT-OSS-20B):** the SSE generator blocks in a worker thread while waiting; a client that disconnects is noticed only when the wait ends, so the request becomes `expired` after `SOLOMON_APPROVAL_TIMEOUT_S` instead of `cancelled`, and the thread stays busy until then (the tool does not run and the model is not called again). After a denial the model once repeated the identical call, so the user was asked twice in one reply.
