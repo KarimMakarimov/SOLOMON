@@ -74,6 +74,20 @@ class ToolErrorCode(str, Enum):
     INVALID_OUTPUT = "INVALID_OUTPUT"
     INTERNAL_ERROR = "INTERNAL_ERROR"
     BUDGET_EXCEEDED = "BUDGET_EXCEEDED"  # refused before running (roadmap 5.6)
+    APPLICATION_UNAVAILABLE = "APPLICATION_UNAVAILABLE"  # the application a tool drives is not there (5.7)
+    NETWORK_ERROR = "NETWORK_ERROR"  # a network call of the tool failed (5.7)
+
+
+class ToolUnavailable(Exception):
+    """Raised by a handler when its application (or, with ``network=True``, the network) is unavailable.
+
+    Error recovery (5.7) repeats such a call after a short wait, but only for
+    idempotent tools.
+    """
+
+    def __init__(self, message: str, *, network: bool = False) -> None:
+        super().__init__(message)
+        self.code = ToolErrorCode.NETWORK_ERROR if network else ToolErrorCode.APPLICATION_UNAVAILABLE
 
 
 ToolHandler = Callable[[dict[str, Any]], Any]

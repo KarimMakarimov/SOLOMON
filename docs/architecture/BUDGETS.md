@@ -16,7 +16,7 @@ Code: `backend/orchestrator/budget.py`; counted and enforced in `context/manager
 | Output tokens | `SOLOMON_TASK_MAX_OUTPUT_TOKENS` (60 000) | planning usage; each turn's text and tool-call arguments, tokenized | each turn's `max_tokens` is capped by what is left; under 64 left, the task stops |
 | Resources | — | model seconds, tool seconds | recorded only |
 
-A task that hits a hard budget ends `failed` with `BUDGET_EXCEEDED` (HTTP 422; SSE `error`, not retryable). The message names the budget, for example "the task's model calls budget is used up (3 of 3)". It is recorded as a `budget_exceeded` event, completed steps and their results are kept, and missing planned steps get `step_failed` events. Error recovery (5.7) decides later whether a task can end with a partial answer instead.
+A task that hits a hard budget ends `interrupted` (resumable once the limit is raised, 5.7) with `BUDGET_EXCEEDED` (HTTP 422; SSE `error`, not retryable). The message names the budget, for example "the task's model calls budget is used up (3 of 3)". It is recorded as a `budget_exceeded` event, completed steps and their results are kept, and missing planned steps get `step_failed` events.
 
 ## 2. Storage and visibility
 

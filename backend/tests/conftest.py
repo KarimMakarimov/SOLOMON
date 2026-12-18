@@ -47,6 +47,17 @@ def audit_records():
 
 
 @pytest.fixture(autouse=True)
+def instant_recovery_waits(monkeypatch):
+    """Error-recovery waits (5.7) are recorded instead of slept."""
+
+    from context import manager
+
+    waits: list[float] = []
+    monkeypatch.setattr(manager, "_recovery_sleep", waits.append)
+    return waits
+
+
+@pytest.fixture(autouse=True)
 def context_without_servers(monkeypatch):
     """Tests that use ``api`` count tokens with a fake, keep tasks in memory, plan nothing.
 
@@ -72,5 +83,6 @@ def context_without_servers(monkeypatch):
     monkeypatch.setattr(api, "TEMPORARY_CONTEXT_STORE", InMemoryContextStore())
     # The planner (5.2) is a second model call per request; tests of the agent
     # endpoints script only the agent's turns. Planner tests turn it on.
-    monkeypatch.setattr(api, "SETTINGS", dataclasses.replace(api.SETTINGS, planner=False))
+    # Automatic model-turn retries (5.7) would repeat scripted failures; their own tests turn them on.
+    monkeypatch.setattr(api, "SETTINGS", dataclasses.replace(api.SETTINGS, planner=False, model_retries=0))
     yield {"counter": counter, "store": store}

@@ -302,3 +302,18 @@ def test_every_call_is_validated_then_authorized_before_its_handler_runs():
                         permissions=PermissionManager(PermissionPolicy(ask_tools=frozenset({"echo"}))))
     assert asks.execute("echo", {"text": "x"}).error.code == ToolErrorCode.APPROVAL_REQUIRED
     assert calls == []
+
+
+@pytest.mark.parametrize("error, code", [
+    (ConnectionError("connection refused"), "NETWORK_ERROR"),
+    (__import__("tools.spec", fromlist=["ToolUnavailable"]).ToolUnavailable("Excel is not running"),
+     "APPLICATION_UNAVAILABLE"),
+    (__import__("tools.spec", fromlist=["ToolUnavailable"]).ToolUnavailable("offline", network=True),
+     "NETWORK_ERROR"),
+])
+def test_unavailable_applications_and_networks_are_typed_failures(error, code):
+    def handler(arguments):
+        raise error
+
+    result = _executor(_spec(handler=handler)).execute("echo", '{"text": "x"}', call_id="u1")
+    assert result.ok is False and result.error.code.value == code and str(error) in result.error.message

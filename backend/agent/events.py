@@ -83,6 +83,16 @@ class ToolFinished:
 
 
 @dataclass(frozen=True)
+class ModelRetrying:
+    """A model turn failed before any output; it is repeated after ``delay_s`` (roadmap 5.7)."""
+
+    round: int
+    attempt: int
+    delay_s: float
+    code: str
+
+
+@dataclass(frozen=True)
 class ModelWaiting:
     """The model is busy with another request; this turn waits for a slot (roadmap 4.4)."""
 
@@ -121,6 +131,7 @@ class AgentFinished:
 
 AgentEvent = Union[
     RoundStarted,
+    ModelRetrying,
     ModelWaiting,
     TextDelta,
     ToolStarted,

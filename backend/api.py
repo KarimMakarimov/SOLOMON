@@ -21,6 +21,7 @@ from agent import (
     ContextCompacted,
     EmptyModelResponse,
     ModelSettings,
+    ModelRetrying,
     ModelWaiting,
     RoundFinished,
     RoundStarted,
@@ -47,6 +48,7 @@ from document_agent.excel.tools import resolve_excel_workbook
 from security import audit
 from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
+from orchestrator import recovery
 from orchestrator.agents import BUILTIN_AGENTS, AgentRegistry
 from orchestrator.planner import Planner
 from orchestrator.state import InvalidTransition
@@ -559,7 +561,11 @@ def generate_reply(
 
 
 def _end_state(error: LLMError) -> str:
-    return "cancelled" if error.code is ErrorCode.TASK_CANCELLED else "failed"
+    """How a task stopped by ``error`` ends; a resumable failure (5.7) leaves it ``interrupted``."""
+
+    if error.code is ErrorCode.TASK_CANCELLED:
+        return "cancelled"
+    return "interrupted" if recovery.ends_resumable(error.code) else "failed"
 
 
 def _route_or_reject(task, planned):
@@ -669,6 +675,14 @@ def _sse_payload(event: AgentEvent) -> dict[str, Any]:
             "status": "thinking",
             "message": "Analyzing request",
             "round": event.round,
+        }
+    if isinstance(event, ModelRetrying):
+        return {
+            "type": "agent_status",
+            "status": "retrying_model",
+            "message": f"The model is not available ({event.code}); trying again in {event.delay_s:g} s",
+            "round": event.round,
+            "attempt": event.attempt,
         }
     if isinstance(event, ModelWaiting):
         return {

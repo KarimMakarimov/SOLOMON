@@ -55,6 +55,7 @@ Context Manager (roadmap 5.1; see ``context/``):
 | ``planner`` | ``SOLOMON_PLANNER`` | ``on``: one planning call per request turns it into a validated plan (roadmap 5.2); ``off`` = unplanned agent loop |
 | ``planner_max_steps`` | ``SOLOMON_PLANNER_MAX_STEPS`` | ``8`` (1–12) steps per plan |
 | ``planner_timeout_s`` | ``SOLOMON_PLANNER_TIMEOUT_S`` | ``60`` (5–600) seconds per planning call |
+| ``model_retries`` | ``SOLOMON_MODEL_RETRIES`` | ``3`` (0–3) repeats of a model turn that failed before any output (5.7) |
 | ``task_max_seconds`` | ``SOLOMON_TASK_MAX_SECONDS`` | ``1800`` (30–86400) seconds per task, resumed runs included (5.6) |
 | ``step_max_seconds`` | ``SOLOMON_STEP_MAX_SECONDS`` | ``600`` (10–86400) seconds per plan step |
 | ``task_max_llm_calls`` | ``SOLOMON_TASK_MAX_LLM_CALLS`` | ``40`` (2–1000) model calls per task, planning included |
@@ -147,6 +148,7 @@ class Settings:
     planner: bool = True
     planner_max_steps: int = 8
     planner_timeout_s: int = 60
+    model_retries: int = 3
     task_max_seconds: int = 1800
     step_max_seconds: int = 600
     task_max_llm_calls: int = 40
@@ -346,6 +348,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         planner=read.choice("PLANNER", "on", ("on", "off")) == "on",
         planner_max_steps=read.integer("PLANNER_MAX_STEPS", 8, minimum=1, maximum=12),
         planner_timeout_s=read.integer("PLANNER_TIMEOUT_S", 60, minimum=5, maximum=600),
+        model_retries=read.integer("MODEL_RETRIES", 3, minimum=0, maximum=3),
         task_max_seconds=read.integer("TASK_MAX_SECONDS", 1800, minimum=30, maximum=86400),
         step_max_seconds=read.integer("STEP_MAX_SECONDS", 600, minimum=10, maximum=86400),
         task_max_llm_calls=read.integer("TASK_MAX_LLM_CALLS", 40, minimum=2, maximum=1000),

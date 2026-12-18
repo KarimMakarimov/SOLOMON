@@ -47,6 +47,7 @@ from .events import (
     AgentFinished,
     ApprovalRequested,
     ApprovalResolved,
+    ModelRetrying,
     ModelWaiting,
     RoundFinished,
     RoundStarted,
@@ -54,6 +55,8 @@ from .events import (
     ToolFinished,
     ToolStarted,
 )
+from llm.errors import LLMError
+
 from .model import ChatModel, ModelTurn
 
 
@@ -140,24 +143,47 @@ def run_agent(
 
             yield RoundStarted(round_number)
             logger.info("Starting agent round %s", round_number)
-            # Counted before a model slot is taken: counting needs none.
-            prompt, max_tokens = context.prepare_turn(messages, round_number) if context else (messages, None)
-            reservation = model.reserve()
-            if not reservation.ready:
-                yield ModelWaiting(round_number)
-                reservation.wait()
-            if max_tokens is None:
-                turn = model.open_turn(prompt, reservation)
-            else:
-                turn = model.open_turn(prompt, reservation, max_tokens=max_tokens)
-            reservation = None  # the turn owns it now
+            attempt = 0
+            while True:
+                round_text: list[str] = []
+                try:
+                    # Counted before a model slot is taken: counting needs none. It does
+                    # need llama-server, so it is repeated with the turn (5.7).
+                    prompt, max_tokens = (context.prepare_turn(messages, round_number) if context
+                                          else (messages, None))
+                    reservation = model.reserve()
+                    if not reservation.ready:
+                        yield ModelWaiting(round_number)
+                        reservation.wait()
+                    if max_tokens is None:
+                        turn = model.open_turn(prompt, reservation)
+                    else:
+                        turn = model.open_turn(prompt, reservation, max_tokens=max_tokens)
+                    reservation = None  # the turn owns it now
 
-            round_text: list[str] = []
-            for piece in turn:
-                round_text.append(piece)
-                if not answer_round:
-                    answer_parts.append(piece)
-                    yield TextDelta(piece, round_number)
+                    for piece in turn:
+                        round_text.append(piece)
+                        if not answer_round:
+                            answer_parts.append(piece)
+                            yield TextDelta(piece, round_number)
+                    break
+                except LLMError as error:
+                    # Error recovery (5.7): a model turn has no side effects, so it is
+                    # repeated after a wait while nothing of it reached the user.
+                    delay = (context.model_retry(round_number, error, attempt)
+                             if context and not round_text and hasattr(context, "model_retry") else None)
+                    if delay is None:
+                        raise
+                    for held in (turn, reservation):
+                        if held is not None:
+                            try:
+                                held.close() if held is turn else held.release()
+                            except Exception:
+                                logger.warning("Could not release the model after a failed turn")
+                    turn = reservation = None
+                    attempt += 1
+                    yield ModelRetrying(round_number, attempt, delay, error.code.value)
+                    context.wait(delay)
 
             turn.close()
             tool_calls = turn.tool_calls

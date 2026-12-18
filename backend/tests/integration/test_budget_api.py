@@ -45,7 +45,7 @@ def test_the_model_call_budget_stops_the_task_and_is_recorded(monkeypatch):
     error = events[-1]
     assert error["code"] == "BUDGET_EXCEEDED" and error["retryable"] is False
     assert "model calls budget is used up (2 of 2)" in error["message"]
-    task = api.CONTEXT_STORE.latest_task(51, ("failed",))
+    task = api.CONTEXT_STORE.latest_task(51, ("interrupted",))  # resumable once the limit is raised (5.7)
     assert task.error_code == "BUDGET_EXCEEDED"
     assert task.budget["usage"]["llm_calls"] == 2 and task.budget["limits"]["llm_calls"] == 2
     exceeded = [e for e in api.CONTEXT_STORE.task_events(task.id) if e.kind == "budget_exceeded"]

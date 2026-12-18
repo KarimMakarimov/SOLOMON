@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -55,6 +56,7 @@ from orchestrator.plan import normalize as normalize_plan
 from orchestrator.router import Routing, route
 from orchestrator.tool_router import ToolRouter
 from orchestrator import state as states
+from orchestrator import recovery
 from orchestrator.budget import BudgetExceeded, BudgetLimits, BudgetTracker
 
 from .store import ContextStore, PlanRecord, TaskRecord
@@ -152,6 +154,11 @@ class ContextManager:
         self.composer = ContextComposer(counter, keep_tool_rounds=settings.context_keep_tool_rounds,
                                         elide_tool_tokens=settings.context_elide_tool_tokens)
         self.stats = ContextStats()
+
+    def sleep(self, seconds: float) -> None:
+        """An error-recovery wait (5.7)."""
+
+        _recovery_sleep(seconds)
 
     def budget(self) -> ContextBudget:
         info = self.counter.context_info()
@@ -311,31 +318,42 @@ class ContextManager:
 
         task_ids = self.store.interrupt_unfinished()
         for task_id in task_ids:
-            try:
-                task = self.store.get_task(task_id)
-                previous = self.store.get_checkpoint(task.active_checkpoint_id) if task.active_checkpoint_id else None
-                try:
-                    model = self.model_block()
-                except LLMError:
-                    model = {"model_id": "unknown", "n_ctx": 0, "template_sha256": ""}
-                checkpoint = build_checkpoint(
-                    task=task, executions=self.store.executions(task_id), previous=previous, reason="recovery",
-                    plan=self.store.get_plan(task.active_plan_id) if task.active_plan_id else None,
-                    tools=[], model=model, max_rounds=max(task.rounds_used, 1),
-                    max_tool_calls=max(task.tool_calls_used, 1), resolve=self.resolve,
-                    sequence=max((c.sequence for c in self.store.checkpoints(task_id)), default=0) + 1,
-                )
-                validate_checkpoint(checkpoint.model_dump(mode="json"), self.store, task_id=task_id,
-                                    resolve=self.resolve, previous=previous)
-                self.store.insert_checkpoint(to_record(checkpoint))
-                self.store.activate_checkpoint(task_id, checkpoint.checkpoint_id)
-            except Exception:
-                logger.exception("Could not store a recovery checkpoint for interrupted task %s", task_id)
+            self.store_recovery_checkpoint(task_id)
         if task_ids:
             logger.warning("Marked %s unfinished task(s) as interrupted: %s", len(task_ids), ", ".join(task_ids))
         with self.stats.lock:
             self.stats.recovered_tasks += len(task_ids)
         return task_ids
+
+    def store_recovery_checkpoint(self, task_id: str) -> bool:
+        """Checkpoint an interrupted task from its records so it can be resumed (5.1, 5.5, 5.7)."""
+
+        try:
+            task = self.store.get_task(task_id)
+            previous = self.store.get_checkpoint(task.active_checkpoint_id) if task.active_checkpoint_id else None
+            try:
+                model = self.model_block()
+            except LLMError:
+                model = {"model_id": "unknown", "n_ctx": 0, "template_sha256": ""}
+            checkpoint = build_checkpoint(
+                task=task, executions=self.store.executions(task_id), previous=previous, reason="recovery",
+                plan=self.store.get_plan(task.active_plan_id) if task.active_plan_id else None,
+                tools=[], model=model, max_rounds=max(task.rounds_used, 1),
+                max_tool_calls=max(task.tool_calls_used, 1), resolve=self.resolve,
+                sequence=max((c.sequence for c in self.store.checkpoints(task_id)), default=0) + 1,
+            )
+            validate_checkpoint(checkpoint.model_dump(mode="json"), self.store, task_id=task_id,
+                                resolve=self.resolve, previous=previous)
+            self.store.insert_checkpoint(to_record(checkpoint))
+            self.store.activate_checkpoint(task_id, checkpoint.checkpoint_id)
+            return True
+        except Exception:
+            logger.exception("Could not store a recovery checkpoint for interrupted task %s", task_id)
+            return False
+
+
+def _recovery_sleep(seconds: float) -> None:
+    time.sleep(seconds)  # module-level so the tests can make recovery waits instant
 
 
 def _routing_from(data: dict[str, Any] | None) -> Routing | None:
@@ -543,7 +561,47 @@ class TaskContext:
                 code=ToolErrorCode.PERMISSION_DENIED,
                 message=f"Tool {name!r} is not available to this task's agents ({routing.selected_agent}).",
             ))
-        return self.manager.execute(tool_call, call_id=call_id, approval=approval)
+        result = self.manager.execute(tool_call, call_id=call_id, approval=approval)
+        spec = self.manager.lookup(str(name))
+        failure = recovery.classify_tool_error(result.error.code if result.error is not None else None)
+        delays = recovery.automatic_retry_delays(failure, idempotent=spec is not None and spec.idempotent)
+        for attempt, delay in enumerate(delays, start=1):
+            if self.budget.usage.retries >= self.budget.limits.retries:
+                break
+            self._event("retry", {"what": "tool_call", "tool": name, "call_id": call_id, "attempt": attempt,
+                                  "delay_s": delay, "error_code": result.error.code.value,
+                                  "failure": failure.value})
+            self.wait(delay)
+            self.budget.usage.retries += 1
+            result = self.manager.execute(tool_call, call_id=call_id, approval=approval)
+            if result.ok or recovery.classify_tool_error(result.error.code) is not failure:
+                break
+        return result
+
+    # ---------------------------------------------------------------- error recovery (5.7)
+
+    def model_retry(self, round_number: int, error: LLMError, attempt: int) -> float | None:
+        """Loop hook: the wait before repeating a failed model turn, or ``None`` to stop."""
+
+        failure = recovery.classify_model_error(error.code)
+        delays = recovery.automatic_retry_delays(failure, idempotent=True)
+        delays = delays[: getattr(self.manager.settings, "model_retries", len(delays))]
+        if attempt >= len(delays) or self.cancel_requested:
+            return None
+        delay = delays[attempt]
+        if self.budget.seconds() + delay > self.budget.limits.task_seconds:
+            return None
+        self._event("retry", {"what": "model_turn", "round": round_number, "attempt": attempt + 1,
+                              "delay_s": delay, "error_code": error.code.value, "failure": failure.value})
+        logger.warning("Task %s round %s: %s; trying again in %.0f s (attempt %s of %s)", self.task_id,
+                       round_number, error.code.value, delay, attempt + 1, len(delays))
+        return delay
+
+    def wait(self, seconds: float) -> None:
+        """An error-recovery wait; a cancellation requested meanwhile stops the task afterwards."""
+
+        self.manager.sleep(seconds)
+        self._check_cancel()
 
     def completion_note(self) -> str:
         """Planned tool steps the ledger does not show as done (5.2); "" when none or unplanned."""
@@ -669,7 +727,8 @@ class TaskContext:
             self.budget.record_tool(str(name), bool(ok), self.budget.clock() - started)
         self._transition(states.RUNNING, details={
             "call_id": call_id, "tool": name, "step": step, "execution_id": execution_id, "ok": ok,
-            "error_code": error_code})
+            "error_code": error_code,
+            "failure": getattr(recovery.classify_tool_error(error_code), "value", None)})
         self._record_steps()
         return content
 
@@ -773,7 +832,18 @@ class TaskContext:
         ), "update the task's counters")
         budget = self.manager.budget()
         sections = self._sections(messages)
-        pinned = self.manager.composer.pinned_tokens(sections)
+        try:
+            pinned = self.manager.composer.pinned_tokens(sections)
+        except LLMError as error:
+            if recovery.classify_model_error(error.code) is not recovery.Failure.MODEL_UNAVAILABLE:
+                raise
+            # Counting needs llama-server (5.7): decide about compaction after the next
+            # turn instead; that turn waits for the server and fits its prompt anyway.
+            logger.warning("Task %s round %s: could not count the context (%s); compaction check postponed",
+                           self.task_id, round_number, error.code.value)
+            self._event("retry", {"what": "compaction_check", "round": round_number,
+                                  "error_code": error.code.value, "postponed": True})
+            return []
         if pinned < budget.compact_at:
             return []
         # Compacting must free real room. Right after a handoff the context is
@@ -821,7 +891,14 @@ class TaskContext:
                 for step in self.plan.steps:
                     if step.tool and step.id not in done:
                         self._event("step_failed", {"step": step.id, "tool": step.tool, "task_ended": status})
+            if error_code is not None and error_code in ErrorCode.__members__:
+                failure = recovery.classify_model_error(ErrorCode(error_code))
+                rule = recovery.policy(failure)
+                self._event("failure", {"error_code": error_code, "failure": failure.value,
+                                        "task_recovery": rule.task_recovery, "action": rule.action})
             self._transition(status, error_code=error_code, **counters)
+            if status == states.INTERRUPTED and not self.manager.temporary:
+                self.manager.store_recovery_checkpoint(self.task_id)
             self.store.close_session(self.session_id, "retired" if status in (states.COMPLETED,
                                                                              states.PARTIALLY_COMPLETED)
                                      else "failed")

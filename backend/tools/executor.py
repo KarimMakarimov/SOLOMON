@@ -20,7 +20,7 @@ from security.permissions import Decision, PermissionManager, PolicyDecision
 from security.redaction import redact_text
 
 from .registry import ToolRegistry
-from .spec import ToolError, ToolErrorCode, ToolResult, ToolSpec
+from .spec import ToolError, ToolErrorCode, ToolResult, ToolSpec, ToolUnavailable
 
 
 logger = logging.getLogger("solomon")
@@ -168,6 +168,16 @@ class ToolExecutor:
                 outcome.tool,
                 failure.code.value,
             )
+
+        except (ToolUnavailable, ConnectionError) as error:
+            outcome = self._failure(
+                spec.name if spec else self._display_name(name),
+                call_id,
+                started,
+                error.code if isinstance(error, ToolUnavailable) else ToolErrorCode.NETWORK_ERROR,
+                _truncate(str(error)) or "The application or network is unavailable.",
+            )
+            logger.warning("Tool %s: %s", outcome.tool, outcome.error.code.value)
 
         except (ValueError, TypeError) as error:
             # Tools signal invalid input or unmet preconditions this way.
