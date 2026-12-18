@@ -257,6 +257,7 @@
 ### TD-31 — No cancel / resume controls in the client (S3)
 - **Verified (2026-12-18):** the API has `POST /tasks/{id}/cancel` and `POST /tasks/{id}/resume/stream` (5.5), and the SSE `plan` event carries `task_id`. The Flutter client only closes the stream, which cancels the task, and offers no way to resume an interrupted one.
 - **Fix:** a Stop button that calls cancel, and an "interrupted task" banner with Resume (needs a small "interrupted tasks of this chat" endpoint).
+- **Partly fixed (2026-12-18):** while a planned task runs, the input row shows a Stop button that calls `POST /tasks/{id}/cancel` (the id comes from the `plan` event); the stream then ends with `TASK_CANCELLED` and the message returns to the input. Flutter analyze clean, 36 Flutter tests passed; not yet tried by hand in the desktop app. Open: Resume, and Stop for unplanned runs (no `plan` event, so no early task id).
 
 ### TD-30 — Planning adds 2–18 s per request (S3)
 - **Verified (2026-12-18, `docs/benchmarks/2026-12-18-planner-evaluation.md`):** the planning call takes 1.5–4 s for short requests and 8–18 s for the 8-set report (400–950 output tokens at ~54 tokens/s); it holds the model slot, so it adds to every request.

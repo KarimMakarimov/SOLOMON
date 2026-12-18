@@ -52,6 +52,24 @@ class SolomonApi {
     return jsonDecode(response.body) as List<dynamic>;
   }
 
+  /// Ask the backend to stop a running task (roadmap 5.5). It stops at its
+  /// next model turn or tool call; the stream then ends with TASK_CANCELLED.
+  /// A task that already ended answers 409, which is not an error here.
+  static Future<void> cancelTask(String taskId) async {
+    final response = await ApiAuth.instance
+        .send(
+          (auth) => http.post(
+            Uri.parse('$baseUrl/tasks/${Uri.encodeComponent(taskId)}/cancel'),
+            headers: {...headers, ...auth},
+          ),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200 && response.statusCode != 409) {
+      throw Exception(errorMessage(response));
+    }
+  }
+
   static Future<int> createChat() async {
     final response = await ApiAuth.instance
         .send(
@@ -407,6 +425,9 @@ class _SolomonHomeState extends State<SolomonHome> {
   bool _temporaryChat = false;
   bool _loading = true;
   bool _sending = false;
+  // The running task's id, from the stream's plan event (5.5): lets the user stop it.
+  String? _activeTaskId;
+  bool _stopping = false;
   bool _backendAvailable = false;
   // Model reported by GET /health (llama-server's loaded model file).
   String? _modelName;
@@ -983,6 +1004,19 @@ class _SolomonHomeState extends State<SolomonHome> {
   // STREAMING MESSAGE HANDLING
   // ============================================================
 
+  Future<void> _stopTask() async {
+    final taskId = _activeTaskId;
+    if (taskId == null) return;
+    setState(() => _stopping = true);
+    try {
+      await SolomonApi.cancelTask(taskId);
+    } catch (error) {
+      _showError(error);
+    } finally {
+      if (mounted) setState(() => _stopping = false);
+    }
+  }
+
   Future<void> _sendMessage() async {
     final text = _controller.text.trim();
 
@@ -1115,6 +1149,10 @@ class _SolomonHomeState extends State<SolomonHome> {
       }
 
       if (type == 'plan') {
+        final taskId = event['task_id']?.toString();
+        if (taskId != null && taskId.isNotEmpty && mounted) {
+          setState(() => _activeTaskId = taskId);
+        }
         final steps = event['steps'];
         if (event['mode'] != 'plan' || steps is! List || steps.isEmpty) return;
         final titles = steps
@@ -1217,7 +1255,10 @@ class _SolomonHomeState extends State<SolomonHome> {
           status: null,
         ),
       );
-      setState(() => _sending = false);
+      setState(() {
+        _sending = false;
+        _activeTaskId = null;
+      });
 
       if (!wasTemporary) {
         try {
@@ -1236,6 +1277,7 @@ class _SolomonHomeState extends State<SolomonHome> {
         _controller.text = text;
         _selectedDocuments = List<DocumentItem>.from(sentDocuments);
         _sending = false;
+        _activeTaskId = null;
       });
       // The message and documents are back in the input; Retry sends them again.
       if (error is ModelError && error.retryable) {
@@ -2495,6 +2537,15 @@ class _SolomonHomeState extends State<SolomonHome> {
                       ),
                     ),
 
+                    if (_sending && _activeTaskId != null)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: IconButton.outlined(
+                          tooltip: 'Stop the task (completed steps are kept)',
+                          onPressed: _stopping ? null : _stopTask,
+                          icon: const Icon(Icons.stop),
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.all(8),
                       child: IconButton.filled(
