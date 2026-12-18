@@ -152,3 +152,22 @@ def test_routing_serialises_for_the_task_record(registry):
     data = route("plan", plan("calculate_average", "create_excel_workbook"), registry).to_json()
     assert data["outcome"] == "workflow" and data["agents"] == ["calculator", "spreadsheet"]
     assert data["assignments"][1] == {"agent_id": "spreadsheet", "steps": ["s2"]}
+
+
+# ------------------------------------------------------------------ task states (5.5)
+
+def test_state_machine_covers_the_master_prompt_states_and_has_no_way_out_of_an_end():
+    from orchestrator import state
+
+    suggested = {"created", "planning", "ready", "running", "waiting_for_tool", "waiting_for_approval",
+                 "compacting", "restoring", "verifying", "recovering", "completed", "partially_completed",
+                 "failed", "cancelled"}
+    assert suggested | {"interrupted"} == state.ALL_STATES == set(state.TRANSITIONS)
+    for end in state.TERMINAL:
+        assert state.TRANSITIONS[end] == frozenset()
+    for active in state.ACTIVE:
+        assert {"failed", "cancelled", "interrupted"} <= state.TRANSITIONS[active]  # every run can end
+    with pytest.raises(state.InvalidTransition, match="unknown state"):
+        state.check_transition("t", "running", "sleeping")
+    with pytest.raises(state.InvalidTransition):
+        state.check_transition("t", "interrupted", "running")  # resuming goes through recovering

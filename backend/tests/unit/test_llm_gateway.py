@@ -96,6 +96,7 @@ def test_http_statuses():
         ErrorCode.CONTEXT_CHECKPOINT_FAILED: 500,
         ErrorCode.CONTEXT_RESTORE_FAILED: 500,
         ErrorCode.MODEL_ERROR: 502,
+        ErrorCode.TASK_CANCELLED: 409,
         ErrorCode.UNSUPPORTED_TASK: 422,
         ErrorCode.INTERNAL_ERROR: 500,
     }

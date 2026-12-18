@@ -54,6 +54,7 @@ from orchestrator.plan import completion_note as plan_completion_note
 from orchestrator.plan import normalize as normalize_plan
 from orchestrator.router import Routing, route
 from orchestrator.tool_router import ToolRouter
+from orchestrator import state as states
 
 from .store import ContextStore, PlanRecord, TaskRecord
 from .tokens import TokenCounter
@@ -189,6 +190,61 @@ class ContextManager:
         context.clarify_allowed = clarify_allowed
         return context
 
+    def resume_task(self, task_id: str, *, system: str, tools: list[dict[str, Any]], max_rounds: int,
+                    max_tool_calls: int) -> "TaskContext":
+        """Continue an interrupted task under its own id (5.5).
+
+        The new context is built from the task's records only: the validated
+        active checkpoint, its plan with progress from the ledger, and its
+        routing. Conversation history is not used. Because the task id is the
+        same, the execution ledger returns recorded results for calls that
+        already completed and never re-runs a call whose outcome is unknown.
+        """
+
+        task = self.store.get_task(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task.status != states.INTERRUPTED:
+            raise states.InvalidTransition(task_id, task.status, states.RECOVERING, "only interrupted tasks resume")
+        stored = self.store.get_checkpoint(task.active_checkpoint_id) if task.active_checkpoint_id else None
+        if stored is None:
+            raise LLMError(ErrorCode.CONTEXT_RESTORE_FAILED, cause="the interrupted task has no checkpoint")
+        try:
+            checkpoint, warnings = validate_checkpoint(stored.body, self.store, task_id=task_id,
+                                                       resolve=self.resolve, approval_status=self.approval_status,
+                                                       check_lineage=False)
+        except CheckpointInvalid as error:
+            raise LLMError(ErrorCode.CONTEXT_RESTORE_FAILED, cause=f"checkpoint: {error}") from error
+        for warning in warnings:
+            logger.warning("Task %s resume: %s", task_id, warning)
+
+        routing = _routing_from(task.routing)
+        if routing is not None:
+            tools = [schema for schema in tools if schema["function"]["name"] in set(routing.tools)]
+        names = [schema["function"]["name"] for schema in tools]
+        sections = Sections(
+            system=system, tools=tools, request=task.goal,
+            state=render_state(checkpoint, request_follows=True, tool_names=names, include_executions=False),
+            progress=render_progress(checkpoint, names, 40), documents="", history=[],
+        )
+        context = TaskContext(self, task, sections, max_rounds=max_rounds, max_tool_calls=max_tool_calls)
+        context.routing = routing
+        context.base_rounds, context.base_tool_calls = task.rounds_used, task.tool_calls_used
+        context.rounds_used, context.tool_calls_used = task.rounds_used, task.tool_calls_used
+        context.prompt_tokens_total = task.prompt_tokens_total
+        context.clarify_allowed = False
+        record = self.store.get_plan(task.active_plan_id) if task.active_plan_id else None
+        if record is not None and record.mode == "plan":
+            context.plan_record, context.plan = record, PlanBody.model_validate(record.body)
+            steps, _ = plan_progress(context.plan, self.store.executions(task_id))
+            context.steps_done = {s.id for s in steps if s.status == "completed"}
+            sections.plan = context._plan_note()
+        context._transition(states.RECOVERING, expected=[states.INTERRUPTED], kind="resumed",
+                            details={"checkpoint_id": stored.id, "sequence": stored.sequence})
+        with self.stats.lock:
+            self.stats.tasks += 1
+        return context
+
     def _clarify_allowed(self, conversation_id: int | None, history: list[dict[str, Any]]) -> bool:
         """The planner may ask the user at most once in a row (design P3)."""
 
@@ -197,9 +253,7 @@ class ContextManager:
             last = next((m for m in reversed(history) if m.get("role") == "assistant"), None)
             return not (last and isinstance(last.get("content"), str) and last["content"].rstrip().endswith("?"))
         try:
-            previous = self.store.latest_task(conversation_id, (
-                "running", "compacting", "restoring", "waiting_for_approval", "interrupted",
-                "completed", "failed", "cancelled"))
+            previous = self.store.latest_task(conversation_id, states.ALL_STATES)
         except Exception:
             logger.exception("Could not read the previous task of conversation %s", conversation_id)
             return False
@@ -213,7 +267,9 @@ class ContextManager:
             if task is None:
                 return None
             checkpoint = self.store.get_checkpoint(task.active_checkpoint_id) if task.active_checkpoint_id else None
-            self.store.update_task(task.id, status="failed", error_code="INTERRUPTED")
+            self.store.transition_task(task.id, states.FAILED, expected=[states.INTERRUPTED], kind="superseded",
+                                       details={"reason": "a new request in the conversation"},
+                                       error_code="INTERRUPTED")
         except Exception:
             logger.exception("Could not read the interrupted task of conversation %s", conversation_id)
             return None
@@ -228,6 +284,24 @@ class ContextManager:
         return f"{INTERRUPTED_HEADER}\n{render_state(parsed)}"
 
     # ---------------------------------------------------------------- recovery
+
+    def cancel_task(self, task_id: str, reason: str = "user") -> str:
+        """Cancel a task: a running one stops at its next model turn or tool call ("requested");
+        an interrupted one is cancelled at once ("cancelled"). Finished tasks cannot be cancelled."""
+
+        live = live_task(task_id)
+        if live is not None and live.store is self.store:
+            live.request_cancel(reason)
+            return "requested"
+        task = self.store.get_task(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task.status in states.TERMINAL:
+            raise states.InvalidTransition(task_id, task.status, states.CANCELLED, "the task has ended")
+        # Not running in this process (interrupted, or left over): end it here, recorded.
+        self.store.transition_task(task_id, states.CANCELLED, expected=[task.status], kind="cancelled",
+                                   details={"reason": reason, "was": task.status}, error_code="TASK_CANCELLED")
+        return "cancelled"
 
     def recover(self) -> list[str]:
         """Start-up scan: unfinished tasks become ``interrupted`` with a recovery checkpoint."""
@@ -261,6 +335,32 @@ class ContextManager:
         return task_ids
 
 
+def _routing_from(data: dict[str, Any] | None) -> Routing | None:
+    if not data:
+        return None
+    from orchestrator.router import Assignment
+
+    return Routing(outcome=data.get("outcome", "unplanned"),
+                   assignments=tuple(Assignment(a["agent_id"], tuple(a.get("steps", [])))
+                                     for a in data.get("assignments", [])),
+                   tools=tuple(data.get("tools", [])), reason=data.get("reason", ""),
+                   tool_agents=dict(data.get("tool_agents", {})))
+
+
+# Tasks running in this process, for cancellation (5.5). One API process runs a task at most once.
+_LIVE: dict[str, "TaskContext"] = {}
+_LIVE_LOCK = threading.Lock()
+
+
+class _AlreadyEnded(Exception):
+    pass
+
+
+def live_task(task_id: str) -> "TaskContext | None":
+    with _LIVE_LOCK:
+        return _LIVE.get(task_id)
+
+
 class TaskContext:
     """The ``agent.RunContext`` of one task."""
 
@@ -287,7 +387,14 @@ class TaskContext:
         self.plan: PlanBody | None = None
         self.plan_record: PlanRecord | None = None
         self.routing: Routing | None = None
+        self.state = task.status
+        self.base_rounds = 0  # a resumed task (5.5) counts on from its earlier runs
+        self.base_tool_calls = 0
+        self.cancel_requested = False
+        self.steps_done: set[str] = set()
         self.session_id = str(uuid.uuid4())
+        with _LIVE_LOCK:
+            _LIVE[task.id] = self
         self._write(lambda: self.store.open_session(self.session_id, self.task_id, None), "open a context session")
 
     # ---------------------------------------------------------------- planning
@@ -304,7 +411,9 @@ class TaskContext:
         if planner is None:
             outcome = PlanOutcome("unplanned", "disabled")
             self._record_planning(outcome)
+            self._transition(states.READY, details={"planning": "disabled"})
             return outcome
+        self._transition(states.PLANNING, expected=[states.CREATED])
         result = planner.plan(request=self.sections.request, history=self.sections.history,
                               documents=documents, clarify_allowed=self.clarify_allowed,
                               max_tool_calls=self.max_tool_calls)
@@ -344,6 +453,7 @@ class TaskContext:
             outcome = PlanOutcome("unplanned", "failed:plan not stored", planner_ms=planner_ms)
             self.plan_record = None
             self._record_planning(outcome)
+            self._transition(states.READY, details={"mode": outcome.mode, "outcome": outcome.outcome})
             return outcome
 
         if result.plan is None:
@@ -355,6 +465,9 @@ class TaskContext:
                 self.plan = result.plan
                 self.sections.plan = render_plan_note(result.plan)
         self._record_planning(outcome)
+        if outcome.mode != "clarify":  # a question ends the task from planning
+            self._transition(states.READY, details={"mode": outcome.mode, "outcome": outcome.outcome,
+                                                    "plan_id": plan_id, "planner_ms": planner_ms})
         logger.info("Task %s: planner %s → %s in %s ms%s", self.task_id, result.outcome, outcome.mode, planner_ms,
                     f" ({len(result.plan.steps)} steps)" if result.plan is not None and result.plan.steps else "")
         return outcome
@@ -384,6 +497,8 @@ class TaskContext:
                                    if schema["function"]["name"] in allowed]
         self._write(lambda: self.store.update_task(self.task_id, selected_agent=routing.selected_agent,
                                                    routing=routing.to_json()), "record the task's agents")
+        self._event("routed", {"outcome": routing.outcome, "agents": routing.agent_ids,
+                               "tools": list(routing.tools), "reason": routing.reason})
         logger.info("Task %s: routed %s → %s, %s tools%s", self.task_id, routing.outcome,
                     routing.selected_agent, len(routing.tools), f" ({routing.reason})" if routing.reason else "")
         return routing
@@ -448,6 +563,11 @@ class TaskContext:
         return self.sections
 
     def prepare_turn(self, messages, round_number):
+        self._check_cancel()
+        if self.state == states.CREATED:  # a run that was not planned first (planner not asked)
+            self._transition(states.READY, details={"planning": "not requested"})
+        if self.state in (states.READY, states.RECOVERING):
+            self._transition(states.RUNNING, details={"round": round_number})
         budget = self.manager.budget()
         fitted = self.manager.composer.fit(self._sections(messages), budget)
         report = fitted.report
@@ -464,7 +584,7 @@ class TaskContext:
         return fitted.messages, fitted.max_tokens
 
     def turn_finished(self, round_number, finish_reason):
-        self.rounds_used = max(self.rounds_used, round_number)
+        self.rounds_used = max(self.rounds_used, self.base_rounds + round_number)
         if finish_reason == "length":
             logger.warning("Task %s round %s: the answer reached max_tokens and was cut off",
                            self.task_id, round_number)
@@ -478,15 +598,126 @@ class TaskContext:
         return content
 
     def execute(self, tool_call, *, call_id, round_number, approval=None):
-        content, execution_id = self.ledger.run(tool_call, call_id, round_number, self._routed_execute, approval)
+        self._check_cancel()
+        name = tool_call.get("function", {}).get("name") if isinstance(tool_call, dict) else None
+        step = self._step_of(name)
+        if self.state == states.WAITING_FOR_APPROVAL:
+            self._transition(states.WAITING_FOR_TOOL, details={"call_id": call_id, "tool": name, "step": step,
+                                                               "round": round_number})
+        else:
+            self._transition(states.WAITING_FOR_TOOL, expected=[states.RUNNING],
+                             details={"call_id": call_id, "tool": name, "step": step, "round": round_number})
+        try:
+            content, execution_id = self.ledger.run(tool_call, call_id, round_number, self._routed_execute,
+                                                    approval)
+        except BaseException:
+            self._transition(states.RUNNING, details={"call_id": call_id, "tool": name, "outcome": "not recorded"},
+                             quiet=True)
+            raise
         self.refs[call_id] = execution_id
+        record = self.store.get_execution(execution_id)
+        ok = bool(record.ok) if record is not None else None
+        error = (record.result or {}).get("error") if record is not None and isinstance(record.result, dict) else None
+        self._transition(states.RUNNING, details={
+            "call_id": call_id, "tool": name, "step": step, "execution_id": execution_id, "ok": ok,
+            "error_code": error.get("code") if isinstance(error, dict) else None})
+        self._record_steps()
         return content
 
+    # ---------------------------------------------------------------- state (5.5)
+
+    def _transition(self, to: str, *, kind: str = "state", details: dict[str, Any] | None = None,
+                    expected: list[str] | None = None, quiet: bool = False, **fields: Any) -> None:
+        """Move the task to ``to`` in the store (checked, with an event); the store is the authority."""
+
+        try:
+            self.store.transition_task(self.task_id, to, expected=expected, kind=kind, details=details, **fields)
+        except Exception as error:
+            if quiet:
+                logger.exception("Task %s: could not record %s → %s", self.task_id, self.state, to)
+                return
+            if isinstance(error, states.InvalidTransition):
+                raise LLMError(ErrorCode.INTERNAL_ERROR, cause=str(error)) from error
+            raise LLMError(ErrorCode.CONTEXT_CHECKPOINT_FAILED,
+                           cause=f"could not record the task state {to}: {type(error).__name__}: {error}") from error
+        self.state = to
+
+    def _event(self, kind: str, details: dict[str, Any] | None = None) -> None:
+        try:
+            self.store.append_task_event(self.task_id, kind, details)
+        except Exception:
+            logger.exception("Task %s: could not record event %s", self.task_id, kind)
+
+    def approval_requested(self, call_id: str, name: str, approval_id: str) -> None:
+        """Loop hook: the call waits for the user's decision."""
+
+        self._transition(states.WAITING_FOR_APPROVAL, expected=[states.RUNNING],
+                         details={"call_id": call_id, "tool": name, "approval_id": approval_id})
+
+    def approval_resolved(self, call_id: str, status: str) -> None:
+        self._event("approval_resolved", {"call_id": call_id, "status": status})
+
+    def request_cancel(self, reason: str = "user") -> None:
+        """Cancellation takes effect at the next model turn or tool call (never inside one)."""
+
+        if not self.cancel_requested:
+            self.cancel_requested = True
+            self._event("cancel_requested", {"reason": reason, "state": self.state})
+
+    def _check_cancel(self) -> None:
+        if self.cancel_requested:
+            raise LLMError(ErrorCode.TASK_CANCELLED, cause="cancelled on request")
+
+    def _step_of(self, tool: str | None) -> str | None:
+        if self.plan is None or tool is None:
+            return None
+        try:
+            steps, _ = plan_progress(self.plan, self.store.executions(self.task_id))
+        except Exception:
+            return None
+        for step in steps:
+            if step.tool == tool and step.status != "completed":
+                return step.id
+        return next((step.id for step in steps if step.tool == tool), None)
+
+    def _record_steps(self) -> None:
+        """A ``step_completed`` event when the ledger first shows a planned step done."""
+
+        if self.plan is None:
+            return
+        try:
+            steps, _ = plan_progress(self.plan, self.store.executions(self.task_id))
+        except Exception:
+            logger.exception("Task %s: could not read its plan progress", self.task_id)
+            return
+        for step in steps:
+            if step.tool and step.status == "completed" and step.id not in self.steps_done:
+                self.steps_done.add(step.id)
+                self._event("step_completed", {"step": step.id, "tool": step.tool, "calls": step.done_calls})
+
+    def _verify(self) -> tuple[str, dict[str, Any]]:
+        """Completed or partially completed, from the records (5.5; the full verifier is 5.9)."""
+
+        executions = self.store.executions(self.task_id)
+        missing: list[dict[str, Any]] = []
+        if self.plan is not None:
+            steps, _ = plan_progress(self.plan, executions, finished=True)
+            missing = [{"step": s.id, "tool": s.tool, "done_calls": s.done_calls, "calls": s.calls}
+                       for s in steps if s.tool and s.status != "completed"]
+        last_validation: dict[str, Any] = {}
+        for record in executions:
+            if record.tool.startswith("validate_") and record.status in ("completed", "failed"):
+                last_validation[record.tool] = {"execution_id": record.id, "ok": bool(record.ok)}
+        failed_validations = [v for v in last_validation.values() if not v["ok"]]
+        outcome = states.PARTIALLY_COMPLETED if missing or failed_validations else states.COMPLETED
+        return outcome, {"planned_steps_missing": missing, "validations": list(last_validation.values()),
+                         "outcome": outcome}
+
     def round_finished(self, messages, round_number, tool_calls_used) -> list[AgentEvent]:
-        self.rounds_used = max(self.rounds_used, round_number)
-        self.tool_calls_used = tool_calls_used
+        self.rounds_used = max(self.rounds_used, self.base_rounds + round_number)
+        self.tool_calls_used = self.base_tool_calls + tool_calls_used
         self._write(lambda: self.store.update_task(
-            self.task_id, rounds_used=round_number, tool_calls_used=tool_calls_used,
+            self.task_id, rounds_used=self.rounds_used, tool_calls_used=self.tool_calls_used,
             prompt_tokens_total=self.prompt_tokens_total,
         ), "update the task's counters")
         budget = self.manager.budget()
@@ -512,21 +743,45 @@ class TaskContext:
         event = self._compact_and_handoff(messages, round_number, pinned, budget)
         return [event] if event else []
 
-    def finish(self, status: str, error_code: str | None = None) -> None:
+    def finish(self, status: str, error_code: str | None = None) -> str:
+        """End the task; a "completed" run is verified first and may end partially completed.
+
+        Returns the final state. Never raises: the answer is already with the user.
+        """
+
         if self.finished:
-            return
+            return self.state
         self.finished = True
+        with _LIVE_LOCK:
+            _LIVE.pop(self.task_id, None)
+        counters = {"rounds_used": self.rounds_used, "tool_calls_used": self.tool_calls_used,
+                    "prompt_tokens_total": self.prompt_tokens_total}
         try:
-            self.store.update_task(self.task_id, status=status, error_code=error_code,
-                                   rounds_used=self.rounds_used, tool_calls_used=self.tool_calls_used,
-                                   prompt_tokens_total=self.prompt_tokens_total)
-            self.store.close_session(self.session_id, "retired" if status == "completed" else "failed")
-            if status == "completed":
+            if self.state in states.TERMINAL:
+                raise _AlreadyEnded
+            if status == states.COMPLETED and self.state == states.RUNNING:
+                self._transition(states.VERIFYING)
+                status, verification = self._verify()
+                self._event("verification", verification)
+            if status != states.COMPLETED and self.plan is not None:
+                done = {s.id for s in plan_progress(self.plan, self.store.executions(self.task_id),
+                                                    finished=True)[0] if s.status == "completed"}
+                for step in self.plan.steps:
+                    if step.tool and step.id not in done:
+                        self._event("step_failed", {"step": step.id, "tool": step.tool, "task_ended": status})
+            self._transition(status, error_code=error_code, **counters)
+            self.store.close_session(self.session_id, "retired" if status in (states.COMPLETED,
+                                                                             states.PARTIALLY_COMPLETED)
+                                     else "failed")
+            if status in (states.COMPLETED, states.PARTIALLY_COMPLETED):
                 self.store.prune_checkpoints(self.task_id, self.manager.settings.checkpoint_retention)
+        except _AlreadyEnded:
+            pass
         except Exception:
             logger.exception("Task %s: could not record its final status %s", self.task_id, status)
         if self.manager.temporary and hasattr(self.store, "forget_task"):
             self.store.forget_task(self.task_id)
+        return self.state
 
     # ---------------------------------------------------------------- compaction
 
@@ -548,10 +803,7 @@ class TaskContext:
                 self.manager.stats.checkpoint_failures += 1
             else:
                 self.manager.stats.restore_failures += 1
-        try:
-            self.store.update_task(self.task_id, status="running")
-        except Exception:
-            logger.exception("Task %s: could not reset its status after a failed compaction", self.task_id)
+        self._transition(states.RUNNING, details={"compaction_failed": code.value}, quiet=True)
         if pinned <= budget.usable:
             logger.warning("Task %s: %s (%s); continuing in the current context (%s ≤ %s tokens)",
                            self.task_id, code.value, cause, pinned, budget.usable)
@@ -578,7 +830,8 @@ class TaskContext:
 
     def _compact_and_handoff(self, messages, round_number, pinned, budget) -> ContextCompacted | None:
         store = self.store
-        self._write(lambda: store.update_task(self.task_id, status="compacting"), "mark the task compacting")
+        self._transition(states.COMPACTING, expected=[states.RUNNING], details={"round": round_number,
+                                                                               "pinned_tokens": pinned})
 
         # 1. Deterministic checkpoint from the authoritative records, validated before it is stored.
         try:
@@ -605,7 +858,7 @@ class TaskContext:
         # 2. Handoff: read back from the store (not from memory) and validate again.
         new_session = str(uuid.uuid4())
         try:
-            store.update_task(self.task_id, status="restoring")
+            self._transition(states.RESTORING, details={"checkpoint_id": checkpoint.checkpoint_id})
             stored = store.get_checkpoint(checkpoint.checkpoint_id)
             if stored is None:
                 raise CheckpointInvalid(["checkpoint not found after it was stored"])
@@ -635,7 +888,7 @@ class TaskContext:
             # current one. The checkpoint stays as the task's recovery point.
             self._write(lambda: store.activate_checkpoint(self.task_id, stored.id), "activate the checkpoint")
             self._write(lambda: store.close_session(new_session, "retired"), "close the unused context session")
-            self._write(lambda: store.update_task(self.task_id, status="running"), "resume the task")
+            self._transition(states.RUNNING, details={"handoff": "skipped, not smaller"})
             self.floor = pinned
             logger.info("Task %s: handoff skipped, the new context (%s tokens) is not smaller than %s",
                         self.task_id, fitted.report.pinned_tokens, pinned)
@@ -646,7 +899,7 @@ class TaskContext:
         self._write(lambda: store.close_session(new_session, "active", fitted.report.prompt_tokens),
                     "activate the context session")
         self._write(lambda: store.close_session(self.session_id, "retired"), "retire the context session")
-        self._write(lambda: store.update_task(self.task_id, status="running"), "resume the task")
+        self._transition(states.RUNNING, details={"handoff": "done", "checkpoint_id": stored.id})
         try:
             store.prune_checkpoints(self.task_id, self.manager.settings.checkpoint_retention)
         except Exception:

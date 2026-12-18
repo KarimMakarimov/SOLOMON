@@ -96,7 +96,16 @@ def tool_calls(monkeypatch):
 
 
 def stream(history=HISTORY, **kwargs) -> list[dict]:
-    return parse_sse(list(api.stream_model_response(history=history, **kwargs)))
+    return without_task_ids(parse_sse(list(api.stream_model_response(history=history, **kwargs))))
+
+
+def without_task_ids(events: list[dict]) -> list[dict]:
+    """The complete event carries the task id and final state (5.5); checked in test_task_state_api."""
+
+    for event in events:
+        if event.get("status") == "complete":
+            assert event.pop("task_id") and event.pop("task_status") in ("completed", "partially_completed")
+    return events
 
 
 def stream_persistent(history=HISTORY) -> list[dict]:
@@ -756,7 +765,7 @@ def test_http_temporary_chat_stream(install, http, tool_calls):
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
-    events = parse_sse([part + "\n\n" for part in response.text.split("\n\n") if part])
+    events = without_task_ids(parse_sse([part + "\n\n" for part in response.text.split("\n\n") if part]))
     assert events[0] == thinking(1)
     assert events[-2:] == [COMPLETE, DONE]
     assert text_of(events) == FINAL_AREA

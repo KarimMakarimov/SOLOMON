@@ -227,6 +227,8 @@ def run_agent(
                         content = run_tool(tool_call, call_id, round_number)
                     else:
                         pending_ticket = ticket
+                        if context and hasattr(context, "approval_requested"):
+                            context.approval_requested(call_id, call.name, ticket.id)
                         yield ApprovalRequested(
                             approval_id=ticket.id,
                             call_id=call_id,
@@ -239,6 +241,8 @@ def run_agent(
                         )
                         outcome = approvals.wait(ticket)
                         pending_ticket = None
+                        if context and hasattr(context, "approval_resolved"):
+                            context.approval_resolved(call_id, getattr(outcome.status, "value", outcome.status))
                         yield ApprovalResolved(
                             approval_id=ticket.id,
                             call_id=call_id,

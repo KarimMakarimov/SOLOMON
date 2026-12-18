@@ -23,6 +23,8 @@ class ErrorCode(str, Enum):
     MODEL_ERROR = "MODEL_ERROR"
     # Agent Router (roadmap 5.3): no registered agent may do what the task needs.
     UNSUPPORTED_TASK = "UNSUPPORTED_TASK"
+    # Task State Manager (roadmap 5.5): the user cancelled the task.
+    TASK_CANCELLED = "TASK_CANCELLED"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -35,6 +37,7 @@ HTTP_STATUS = {
     ErrorCode.CONTEXT_RESTORE_FAILED: 500,
     ErrorCode.MODEL_ERROR: 502,
     ErrorCode.UNSUPPORTED_TASK: 422,
+    ErrorCode.TASK_CANCELLED: 409,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 
@@ -53,6 +56,7 @@ MESSAGES = {
                                       "context, so it stopped the task. Completed steps are kept.",
     ErrorCode.MODEL_ERROR: "The model could not produce an answer.",
     ErrorCode.UNSUPPORTED_TASK: "SOLOMON has no agent that may do what this task needs.",
+    ErrorCode.TASK_CANCELLED: "The task was cancelled. Completed steps are kept.",
     ErrorCode.INTERNAL_ERROR: "Something went wrong while preparing the answer.",
 }
 

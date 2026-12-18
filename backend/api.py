@@ -49,6 +49,7 @@ from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
 from orchestrator.agents import BUILTIN_AGENTS, AgentRegistry
 from orchestrator.planner import Planner
+from orchestrator.state import InvalidTransition
 from orchestrator.task_view import task_representation
 from security.permissions import Decision, PermissionManager
 from security.secret_file import read_secret_file
@@ -551,10 +552,14 @@ def generate_reply(
     except Exception as error:
         typed = _typed_error(error)
         if task is not None:
-            task.finish("failed", typed.code.value)
+            task.finish(_end_state(typed), typed.code.value)
         if typed is error:
             raise
         raise typed from error
+
+
+def _end_state(error: LLMError) -> str:
+    return "cancelled" if error.code is ErrorCode.TASK_CANCELLED else "failed"
 
 
 def _route_or_reject(task, planned):
@@ -751,7 +756,8 @@ def stream_model_response(
         planned = task.plan_request(documents=int(task.has_documents))
         routing = _route_or_reject(task, planned)
         if SETTINGS.planner:
-            yield make_sse_event(planned.event(routing))
+            # The task id lets the client cancel the running task (5.5).
+            yield make_sse_event({**planned.event(routing), "task_id": task.task_id})
         if planned.mode == "clarify":
             question = planned.plan.question
             yield make_sse_event({"token": question})
@@ -764,12 +770,37 @@ def stream_model_response(
             yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready"})
             yield make_sse_event({"done": True})
             return
-        events = _agent_events(
-            task.initial_messages(),
-            stream=True,
-            approvals=_StreamApprovals(APPROVAL_GATE, conversation_id),
-            context=task,
-        )
+        yield from _run_task_events(task, conversation_id, user_content)
+
+    except GeneratorExit:
+        logger.info("Client disconnected from streaming")
+        if task is not None:
+            task.finish("cancelled")
+        raise
+
+    except Exception as error:
+        typed = _typed_error(error)
+        if task is not None:
+            task.finish(_end_state(typed), typed.code.value)
+        # "error" keeps the message where older clients look for it.
+        yield make_sse_event({"type": "error", "error": typed.message, **typed.body()})
+
+    finally:
+        # Closes the open model stream, also when the client disconnected.
+        if events is not None:
+            events.close()
+
+
+def _run_task_events(task, conversation_id: int | None, user_content: str | None) -> Generator[str, None, None]:
+    """The agent loop of a prepared task as SSE; saves the exchange and finishes the task."""
+
+    events = _agent_events(
+        task.initial_messages(),
+        stream=True,
+        approvals=_StreamApprovals(APPROVAL_GATE, conversation_id),
+        context=task,
+    )
+    try:
         for event in events:
             if not isinstance(event, AgentFinished):
                 yield make_sse_event(_sse_payload(event))
@@ -790,28 +821,31 @@ def stream_model_response(
                 )
                 logger.info("Conversation %s saved", conversation_id)
 
-            task.finish("completed")
-            logger.info("Agent streaming completed")
-            yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready"})
+            final = task.finish("completed")
+            logger.info("Agent streaming completed (%s)", final)
+            yield make_sse_event({"type": "agent_status", "status": "complete", "message": "Response ready",
+                                  "task_id": task.task_id, "task_status": final})
             yield make_sse_event({"done": True})
+    finally:
+        events.close()
 
+
+def stream_task_resume(task) -> Generator[str, None, None]:
+    """Continue an interrupted task (5.5) as SSE; the original request and answer are saved together."""
+
+    try:
+        yield make_sse_event({"type": "agent_status", "status": "resuming", "message": "Resuming the task",
+                              "task_id": task.task_id})
+        record = task.store.get_task(task.task_id)
+        yield from _run_task_events(task, task.conversation_id, record.goal if record else None)
     except GeneratorExit:
-        logger.info("Client disconnected from streaming")
-        if task is not None:
-            task.finish("cancelled")
+        logger.info("Client disconnected from a resumed task")
+        task.finish("cancelled")
         raise
-
     except Exception as error:
         typed = _typed_error(error)
-        if task is not None:
-            task.finish("failed", typed.code.value)
-        # "error" keeps the message where older clients look for it.
+        task.finish(_end_state(typed), typed.code.value)
         yield make_sse_event({"type": "error", "error": typed.message, **typed.body()})
-
-    finally:
-        # Closes the open model stream, also when the client disconnected.
-        if events is not None:
-            events.close()
 
 
 # ============================================================
@@ -900,6 +934,47 @@ def get_task(task_id: str):
         if found is not None:
             return found
     raise HTTPException(status_code=404, detail="Task not found")
+
+
+def _task_id_or_404(task_id: str) -> str:
+    try:
+        return str(uuid.UUID(task_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+
+@app.post("/tasks/{task_id}/cancel")
+def cancel_task(task_id: str):
+    """Cancel a task (5.5): a running one stops at its next model turn or tool call."""
+
+    task_id = _task_id_or_404(task_id)
+    for temporary in (False, True):
+        try:
+            outcome = context_manager(temporary=temporary).cancel_task(task_id)
+        except KeyError:
+            continue
+        except InvalidTransition as error:
+            raise HTTPException(status_code=409, detail=f"The task cannot be cancelled ({error.current}).")
+        except Exception:
+            logger.exception("Could not cancel task %s", task_id)
+            raise HTTPException(status_code=500, detail="The task could not be cancelled")
+        return {"task_id": task_id, "cancellation": outcome}
+    raise HTTPException(status_code=404, detail="Task not found")
+
+
+@app.post("/tasks/{task_id}/resume/stream")
+def resume_task_stream(task_id: str):
+    """Continue an interrupted task of a saved chat under the same task id (5.5)."""
+
+    task_id = _task_id_or_404(task_id)
+    try:
+        task = context_manager().resume_task(task_id, system=SYSTEM_MESSAGE["content"], tools=TOOLS,
+                                             max_rounds=MAX_AGENT_ROUNDS, max_tool_calls=MAX_TOOL_CALLS)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Task not found")
+    except InvalidTransition as error:
+        raise HTTPException(status_code=409, detail=f"Only interrupted tasks can be resumed ({error.current}).")
+    return StreamingResponse(stream_task_resume(task), media_type="text/event-stream")
 
 
 @app.get("/system/status")

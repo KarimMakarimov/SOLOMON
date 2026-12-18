@@ -148,7 +148,7 @@ def test_fresh_schema_from_migrations_equals_the_live_schema(connection, schema)
     assert snapshot_differences(fresh, live) == []
 
 
-CONTEXT_TABLES = {"tasks", "tool_executions", "context_checkpoints", "context_sessions", "task_plans"}
+CONTEXT_TABLES = {"tasks", "tool_executions", "context_checkpoints", "context_sessions", "task_plans", "task_events"}
 
 
 @requires_db
@@ -156,9 +156,9 @@ CONTEXT_TABLES = {"tasks", "tool_executions", "context_checkpoints", "context_se
 def test_all_migrations_build_a_fresh_schema(connection, schema):
     result = migrations.apply(connection, schema=schema)
 
-    assert result == {"schema": schema, "current": 4, "applied": [1, 2, 3, 4], "adopted": False}
+    assert result == {"schema": schema, "current": 5, "applied": [1, 2, 3, 4, 5], "adopted": False}
     assert _records(connection, schema) == [(1, "baseline", False), (2, "context_manager", False),
-                                            (3, "task_plans", False), (4, "task_routing", False)]
+                                            (3, "task_plans", False), (4, "task_routing", False), (5, "task_state", False)]
     tables = set(migrations.schema_snapshot(connection, schema)["tables"])
     assert tables == {"approvals", "conversations", "documents", "memories", "messages", *CONTEXT_TABLES}
 

@@ -19,6 +19,7 @@ from .plan import PlanBody, current_step, progress
 
 REQUEST_CHARS = 4000
 RESULT_PREVIEW_CHARS = 2000
+MAX_EVENTS = 300  # the newest; events_total says how many there are
 
 
 def _result_preview(result: Any) -> Any:
@@ -40,6 +41,7 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
     if task is None:
         return None
     executions = store.executions(task_id)
+    events = store.task_events(task_id)
     record = store.get_plan(task.active_plan_id) if task.active_plan_id else None
     plan = PlanBody.model_validate(record.body) if record is not None else None
     derived = dict(record.derived) if record is not None else {}
@@ -113,6 +115,9 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
         "tool_results": tool_results,
         "artifacts": artifacts,
         "verification": verification,
+        "events": [{"seq": e.seq, "kind": e.kind, "from": e.from_status, "to": e.to_status, "details": e.details,
+                    "at": e.created_at.isoformat()} for e in events[-MAX_EVENTS:]],
+        "events_total": len(events),
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
     }

@@ -20,7 +20,10 @@ from typing import Any, Iterable, Protocol
 
 from psycopg.types.json import Jsonb
 
-RESUMABLE_STATUSES = ("running", "compacting", "restoring", "waiting_for_approval")
+from orchestrator.state import ACTIVE, CREATED, INTERRUPTED, InvalidTransition, bounded_details, check_transition
+
+# A restart finds tasks in these states unfinished (5.5: every state a process works in).
+RESUMABLE_STATUSES = tuple(sorted(ACTIVE))
 FINAL_STATUSES = ("completed", "failed", "cancelled")
 
 
@@ -33,7 +36,7 @@ class TaskRecord:
     id: str
     conversation_id: int | None
     goal: str
-    status: str = "running"
+    status: str = CREATED
     active_checkpoint_id: str | None = None
     rounds_used: int = 0
     tool_calls_used: int = 0
@@ -86,6 +89,19 @@ class CheckpointRecord:
 
 
 @dataclass
+class TaskEventRecord:
+    """One entry of a task's append-only history (5.5)."""
+
+    task_id: str
+    seq: int
+    kind: str  # created | state | step_completed | step_failed | verification | cancel_requested | …
+    from_status: str | None = None
+    to_status: str | None = None
+    details: dict[str, Any] = field(default_factory=dict)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+@dataclass
 class PlanRecord:
     id: str
     task_id: str
@@ -108,6 +124,10 @@ class ContextStore(Protocol):
     def get_task(self, task_id: str) -> TaskRecord | None: ...
     def update_task(self, task_id: str, **fields: Any) -> None: ...
     def latest_task(self, conversation_id: int, statuses: Iterable[str]) -> TaskRecord | None: ...
+    def transition_task(self, task_id: str, to: str, *, expected: Iterable[str] | None = None,
+                        kind: str = "state", details: dict[str, Any] | None = None, **fields: Any) -> str: ...
+    def append_task_event(self, task_id: str, kind: str, details: dict[str, Any] | None = None) -> None: ...
+    def task_events(self, task_id: str) -> list[TaskEventRecord]: ...
 
     def begin_execution(self, record: ExecutionRecord) -> None: ...
     def finish_execution(self, execution_id: str, **fields: Any) -> None: ...
@@ -144,6 +164,7 @@ class InMemoryContextStore:
         self._checkpoints: dict[str, CheckpointRecord] = {}
         self._sessions: dict[str, dict[str, Any]] = {}
         self._plans: dict[str, PlanRecord] = {}
+        self._events: list[TaskEventRecord] = []
         self.fail_next: dict[str, Exception] = {}  # tests: method name -> error raised once
 
     def _maybe_fail(self, name: str) -> None:
@@ -158,6 +179,35 @@ class InMemoryContextStore:
             if task.id in self._tasks:
                 raise ValueError(f"task {task.id} exists")
             self._tasks[task.id] = copy.deepcopy(task)
+            self._event(task.id, "created", None, task.status, {"conversation_id": task.conversation_id})
+
+    def _event(self, task_id, kind, from_status, to_status, details):
+        seq = 1 + max((e.seq for e in self._events if e.task_id == task_id), default=0)
+        self._events.append(TaskEventRecord(task_id, seq, kind, from_status, to_status, bounded_details(details)))
+
+    def transition_task(self, task_id, to, *, expected=None, kind="state", details=None, **fields):
+        _no_status(fields)
+        with self._lock:
+            self._maybe_fail("transition_task")
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise KeyError(f"task {task_id} does not exist")
+            _expect(task_id, task.status, to, expected)
+            check_transition(task_id, task.status, to)
+            self._tasks[task_id] = replace(task, **fields, status=to, updated_at=utcnow())
+            self._event(task_id, kind, task.status, to, details)
+            return task.status
+
+    def append_task_event(self, task_id, kind, details=None):
+        with self._lock:
+            self._maybe_fail("append_task_event")
+            if task_id not in self._tasks:
+                raise KeyError(f"task {task_id} does not exist")
+            self._event(task_id, kind, None, None, details)
+
+    def task_events(self, task_id):
+        with self._lock:
+            return copy.deepcopy(sorted((e for e in self._events if e.task_id == task_id), key=lambda e: e.seq))
 
     def get_task(self, task_id):
         with self._lock:
@@ -165,6 +215,7 @@ class InMemoryContextStore:
             return copy.deepcopy(task) if task else None
 
     def update_task(self, task_id, **fields):
+        _no_status(fields)
         with self._lock:
             self._maybe_fail("update_task")
             self._tasks[task_id] = replace(self._tasks[task_id], **fields, updated_at=utcnow())
@@ -294,13 +345,16 @@ class InMemoryContextStore:
                     del table[key]
             for key in [key for key, row in self._sessions.items() if row["task_id"] == task_id]:
                 del self._sessions[key]
+            self._events = [event for event in self._events if event.task_id != task_id]
 
     # recovery
     def interrupt_unfinished(self):
         with self._lock:
             ids = [t.id for t in self._tasks.values() if t.status in RESUMABLE_STATUSES]
             for task_id in ids:
-                self._tasks[task_id] = replace(self._tasks[task_id], status="interrupted", updated_at=utcnow())
+                previous = self._tasks[task_id].status
+                self._tasks[task_id] = replace(self._tasks[task_id], status=INTERRUPTED, updated_at=utcnow())
+                self._event(task_id, "state", previous, INTERRUPTED, {"reason": "found unfinished at start-up"})
             for key, record in self._executions.items():
                 if record.status == "started":
                     self._executions[key] = replace(record, status="unknown")
@@ -330,6 +384,25 @@ _EXECUTION_FIELDS = frozenset({"status", "ok", "result", "result_sha256", "resul
 
 def _str(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def _no_status(fields: dict[str, Any]) -> None:
+    if "status" in fields:
+        raise ValueError("task status changes only through transition_task (5.5)")
+
+
+def _expect(task_id: str, current: str, to: str, expected: Iterable[str] | None) -> None:
+    if expected is not None and current not in set(expected):
+        raise InvalidTransition(task_id, current, to, f"expected {sorted(set(expected))}")
+
+
+def _insert_event(connection, task_id: str, kind: str, from_status: str | None, to_status: str | None,
+                  details: dict[str, Any] | None) -> None:
+    connection.execute(
+        "INSERT INTO task_events (task_id, seq, kind, from_status, to_status, details) "
+        "SELECT %s, COALESCE(MAX(seq), 0) + 1, %s, %s, %s, %s FROM task_events WHERE task_id = %s",
+        (task_id, kind, from_status, to_status, Jsonb(bounded_details(details)), task_id),
+    )
 
 
 def _task(row) -> TaskRecord:
@@ -376,6 +449,42 @@ class PostgresContextStore:
                  task.plan_mode, task.active_plan_id, task.planning_outcome, task.selected_agent,
                  Jsonb(task.routing) if task.routing is not None else None),
             )
+            _insert_event(connection, task.id, "created", None, task.status, {"conversation_id": task.conversation_id})
+
+    def transition_task(self, task_id, to, *, expected=None, kind="state", details=None, **fields):
+        _no_status(fields)
+        unknown = set(fields) - _TASK_FIELDS
+        if unknown:
+            raise ValueError(f"unknown task fields: {sorted(unknown)}")
+        with self._connect() as connection, connection.transaction():
+            row = connection.execute("SELECT status FROM tasks WHERE id = %s FOR UPDATE", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"task {task_id} does not exist")
+            current = row[0]
+            _expect(task_id, current, to, expected)
+            check_transition(task_id, current, to)
+            names = ["status", *fields]
+            values = [to, *(Jsonb(v) if n == "routing" and v is not None else v for n, v in fields.items())]
+            connection.execute(
+                f"UPDATE tasks SET {', '.join(f'{name} = %s' for name in names)}, updated_at = NOW() WHERE id = %s",
+                (*values, task_id),
+            )
+            _insert_event(connection, task_id, kind, current, to, details)
+        return current
+
+    def append_task_event(self, task_id, kind, details=None):
+        with self._connect() as connection, connection.transaction():
+            if connection.execute("SELECT 1 FROM tasks WHERE id = %s FOR UPDATE", (task_id,)).fetchone() is None:
+                raise KeyError(f"task {task_id} does not exist")
+            _insert_event(connection, task_id, kind, None, None, details)
+
+    def task_events(self, task_id):
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT task_id, seq, kind, from_status, to_status, details, created_at FROM task_events "
+                "WHERE task_id = %s ORDER BY seq", (task_id,),
+            ).fetchall()
+        return [TaskEventRecord(str(r[0]), r[1], r[2], r[3], r[4], r[5] or {}, r[6]) for r in rows]
 
     def get_task(self, task_id):
         with self._connect() as connection:
@@ -383,6 +492,7 @@ class PostgresContextStore:
         return _task(row) if row else None
 
     def update_task(self, task_id, **fields):
+        _no_status(fields)
         unknown = set(fields) - _TASK_FIELDS
         if unknown:
             raise ValueError(f"unknown task fields: {sorted(unknown)}")
@@ -556,9 +666,14 @@ class PostgresContextStore:
     def interrupt_unfinished(self):
         with self._connect() as connection, connection.transaction():
             rows = connection.execute(
-                "UPDATE tasks SET status = 'interrupted', updated_at = NOW() WHERE status = ANY(%s) RETURNING id",
+                "WITH old AS (SELECT id, status FROM tasks WHERE status = ANY(%s) FOR UPDATE) "
+                "UPDATE tasks t SET status = 'interrupted', updated_at = NOW() FROM old WHERE t.id = old.id "
+                "RETURNING t.id, old.status",
                 (list(RESUMABLE_STATUSES),),
             ).fetchall()
+            for task_id, previous in rows:
+                _insert_event(connection, str(task_id), "state", previous, INTERRUPTED,
+                              {"reason": "found unfinished at start-up"})
             connection.execute("UPDATE tool_executions SET status = 'unknown' WHERE status = 'started'")
             connection.execute(
                 "UPDATE context_sessions SET status = 'failed', ended_at = NOW() WHERE status IN ('building', 'active')"

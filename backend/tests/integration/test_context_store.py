@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+
 from datetime import timedelta
 
 import pytest
@@ -16,6 +17,7 @@ import database
 import migrations
 from context import InMemoryContextStore, PostgresContextStore, TaskRecord
 from context.store import CheckpointRecord, ExecutionRecord, PlanRecord, utcnow
+from orchestrator.state import InvalidTransition
 
 pytestmark = pytest.mark.integration
 
@@ -93,13 +95,51 @@ def checkpoint(task, sequence, status="validated"):
 
 def test_tasks_round_trip(store):
     task = new_task(store)
-    store.update_task(task.id, status="compacting", rounds_used=3, tool_calls_used=4, prompt_tokens_total=99)
+    assert task.status == "created"
+    store.update_task(task.id, rounds_used=3, tool_calls_used=4, prompt_tokens_total=99)
+    for state in ("ready", "running", "compacting"):
+        store.transition_task(task.id, state)
 
     loaded = store.get_task(task.id)
     assert (loaded.status, loaded.rounds_used, loaded.tool_calls_used, loaded.prompt_tokens_total) == (
         "compacting", 3, 4, 99)
     assert store.get_task(str(uuid.uuid4())) is None
     assert store.latest_task(task.conversation_id, ("compacting",)).id == task.id
+    with pytest.raises(ValueError, match="only through transition_task"):
+        store.update_task(task.id, status="completed")
+
+
+def test_transitions_are_checked_and_leave_an_ordered_history(store):
+    task = new_task(store)
+    assert store.transition_task(task.id, "planning", details={"note": "x"}) == "created"
+    with pytest.raises(InvalidTransition, match="planning → verifying is not allowed"):
+        store.transition_task(task.id, "verifying")
+    with pytest.raises(InvalidTransition, match="expected"):
+        store.transition_task(task.id, "ready", expected=["running"])
+    store.transition_task(task.id, "ready")
+    store.append_task_event(task.id, "routed", {"agents": ["calculator"]})
+    store.transition_task(task.id, "running")
+    store.transition_task(task.id, "verifying")
+    store.transition_task(task.id, "partially_completed", kind="state", error_code=None, rounds_used=2)
+    with pytest.raises(InvalidTransition):  # terminal
+        store.transition_task(task.id, "running")
+    with pytest.raises(KeyError):
+        store.transition_task(str(uuid.uuid4()), "ready")
+
+    events = store.task_events(task.id)
+    assert [(e.seq, e.kind, e.from_status, e.to_status) for e in events] == [
+        (1, "created", None, "created"), (2, "state", "created", "planning"), (3, "state", "planning", "ready"),
+        (4, "routed", None, None), (5, "state", "ready", "running"), (6, "state", "running", "verifying"),
+        (7, "state", "verifying", "partially_completed")]
+    assert events[1].details == {"note": "x"} and events[3].details == {"agents": ["calculator"]}
+    assert store.get_task(task.id).rounds_used == 2
+
+
+def test_event_details_are_redacted_and_bounded(store):
+    task = new_task(store)
+    store.append_task_event(task.id, "note", {"token": "ghp_abcdefghijklmnopqrstuvwxyz0123", "long": "x" * 5000})
+    details = store.task_events(task.id)[-1].details
+    assert "ghp_" not in str(details) and len(details["long"]) <= 2000
     assert store.latest_task(task.conversation_id, ("cancelled",)) is None
 
 
@@ -149,7 +189,7 @@ def test_sessions(store):
 
 
 def test_start_up_recovery_marks_unfinished_work(store):
-    running = new_task(store)
+    running = new_task(store, status="running")
     done = new_task(store, status="completed")
     started = execution(running.id)
     finished = execution(running.id, status="completed")
@@ -162,6 +202,9 @@ def test_start_up_recovery_marks_unfinished_work(store):
 
     assert running.id in interrupted and done.id not in interrupted
     assert store.get_task(running.id).status == "interrupted"
+    last = store.task_events(running.id)[-1]
+    assert (last.from_status, last.to_status, last.details) == ("running", "interrupted",
+                                                                {"reason": "found unfinished at start-up"})
     assert store.get_task(done.id).status == "completed"
     assert {e.id: e.status for e in store.executions(running.id)} == {started.id: "unknown", finished.id: "completed"}
     assert store.sessions(running.id)[0]["status"] == "failed"

@@ -45,6 +45,7 @@
 | TD-28 | Qwen3.5-4B sometimes answers without calling the requested tools | S2 | Agent / Model | 5.9, 5.10 |
 | TD-29 | Fixed prompt floor (system + all tool schemas) is large for small context limits | S3 | Agent / LLM | 5.4 |
 | TD-30 | Planning adds 2–18 s per request (long plans of the 4B model) | S3 | Agent / UX | 5.6, 5.10 |
+| TD-31 | Flutter has no controls to cancel a running task or resume an interrupted one | S3 | Frontend | Phase 5 UI |
 
 ---
 
@@ -251,6 +252,10 @@
 - **5.4:** per-step tool sets were considered and deferred to the execution loop (5.8): without explicit step transitions, a plan that miscounts calls would hide tools the model still needs.
 - **5.3:** the Agent Router sends only the selected agents' tools: no tools for direct answers (292 instead of 1 682 prompt tokens), 3 tools for a calculation (743). Workflows that need both agents still carry all six; per-step restriction comes with the execution loop (5.8). No `CONTEXT_OVERFLOW` in 3 runs at the 6 000 limit.
 - **5.2:** the plan note adds about 300 tokens; to keep a 6 000-token limit workable the post-handoff state was trimmed (no duplicate "not called yet" lines, 80-character argument summaries, 8-digit execution references). One of six planned runs at that limit still ended with `CONTEXT_OVERFLOW`.
+
+### TD-31 — No cancel / resume controls in the client (S3)
+- **Verified (2026-12-18):** the API has `POST /tasks/{id}/cancel` and `POST /tasks/{id}/resume/stream` (5.5), and the SSE `plan` event carries `task_id`. The Flutter client only closes the stream, which cancels the task, and offers no way to resume an interrupted one.
+- **Fix:** a Stop button that calls cancel, and an "interrupted task" banner with Resume (needs a small "interrupted tasks of this chat" endpoint).
 
 ### TD-30 — Planning adds 2–18 s per request (S3)
 - **Verified (2026-12-18, `docs/benchmarks/2026-12-18-planner-evaluation.md`):** the planning call takes 1.5–4 s for short requests and 8–18 s for the 8-set report (400–950 output tokens at ~54 tokens/s); it holds the model slot, so it adds to every request.

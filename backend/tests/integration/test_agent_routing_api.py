@@ -75,7 +75,7 @@ def test_a_workflow_routes_steps_to_two_agents(monkeypatch):
 
     stream(conversation_id=31, user_content=REQUEST)
 
-    task = api.CONTEXT_STORE.latest_task(31, ("completed",))
+    task = api.CONTEXT_STORE.latest_task(31, ("partially_completed",))  # s2 never ran
     assert task.selected_agent == "calculator+spreadsheet" and task.routing["outcome"] == "workflow"
     assert task.routing["assignments"] == [{"agent_id": "calculator", "steps": ["s1"]},
                                            {"agent_id": "spreadsheet", "steps": ["s2"]}]
@@ -94,7 +94,7 @@ def test_a_tool_outside_the_routing_is_refused_recorded_and_audited(monkeypatch,
 
     result = next(e for e in events if e.get("type") == "tool_result")
     assert result["ok"] is False and "not available to this task's agents (calculator)" in result["error"]
-    task = api.CONTEXT_STORE.latest_task(32, ("completed",))
+    task = api.CONTEXT_STORE.latest_task(32, ("partially_completed",))
     [execution] = api.CONTEXT_STORE.executions(task.id)
     assert execution.tool == "create_excel_workbook" and execution.ok is False
     assert "PERMISSION_DENIED" in json.dumps(execution.result)
@@ -162,7 +162,7 @@ def test_a_planned_gui_tool_moves_to_the_native_tool_for_the_same_work(monkeypat
     events = stream(conversation_id=34, user_content=REQUEST)
 
     assert next(e for e in events if e.get("type") == "plan")["steps"][0]["tool"] == "create_excel_workbook"
-    task = api.CONTEXT_STORE.latest_task(34, ("completed",))
+    task = api.CONTEXT_STORE.latest_task(34, ("partially_completed",))
     view = api.get_task(task.id)
     assert view["steps"][0]["tool"] == "create_excel_workbook"
     assert view["tool_selection"] == [{"step": "s1", "planned": "excel_gui_create", "planned_mechanism": "gui",
