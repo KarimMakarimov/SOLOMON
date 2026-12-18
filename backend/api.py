@@ -47,6 +47,7 @@ from document_agent.excel.tools import resolve_excel_workbook
 from security import audit
 from security.api_access import ApiAccess, ApiAccessMiddleware
 from security.approvals import ApprovalGate, DecisionError, PostgresApprovalStore
+from orchestrator.agents import BUILTIN_AGENTS, AgentRegistry
 from orchestrator.planner import Planner
 from orchestrator.task_view import task_representation
 from security.permissions import Decision, PermissionManager
@@ -253,6 +254,8 @@ APPROVAL_GATE = ApprovalGate(PostgresApprovalStore(), timeout_s=SETTINGS.approva
 
 # OpenAI-compatible tool declarations sent to the model.
 TOOLS = TOOL_REGISTRY.openai_schemas()
+# Roadmap 5.3: checked against the tool registry at start-up; a bad definition stops the API.
+AGENT_REGISTRY = AgentRegistry(BUILTIN_AGENTS, TOOL_REGISTRY.specs())
 
 
 def execute_tool_result(
@@ -332,9 +335,9 @@ def context_manager(temporary: bool = False) -> ContextManager:
             client=client, model=MODEL_NAME, gateway=LLM_GATEWAY,
             count_text=TOKEN_COUNTER.count_text, extra_body=MODEL_PROFILE.extra_body(),
         )
+    permissions = TOOL_EXECUTOR.permissions
     planner = None
     if SETTINGS.planner:
-        permissions = TOOL_EXECUTOR.permissions
         planner = Planner(
             client=client, model=MODEL_NAME, gateway=LLM_GATEWAY,
             count_prompt=lambda messages: TOKEN_COUNTER.count_prompt(messages, None),
@@ -356,6 +359,9 @@ def context_manager(temporary: bool = False) -> ContextManager:
         approval_status=_approval_status,
         temporary=temporary,
         planner=planner,
+        agents=AGENT_REGISTRY,
+        denied_tools=frozenset(spec.name for spec in TOOL_REGISTRY.specs()
+                               if permissions.decide(spec).decision is Decision.DENY),
     )
     manager.stats = CONTEXT_STATS
     return manager
@@ -458,7 +464,8 @@ def _agent_events(
         messages,
         model=ChatModel(
             client=client,
-            settings=ModelSettings(model=MODEL_NAME, tools=TOOLS, temperature=MODEL_PROFILE.temperature,
+            settings=ModelSettings(model=MODEL_NAME, tools=context.sections.tools if context is not None else TOOLS,
+                                   temperature=MODEL_PROFILE.temperature,
                                    extra_body=MODEL_PROFILE.extra_body() or None),
             stream=stream,
             gateway=LLM_GATEWAY,
@@ -529,6 +536,7 @@ def generate_reply(
     try:
         task = _start_task(history, document_context, conversation_id)
         planned = task.plan_request(documents=int(task.has_documents))
+        _route_or_reject(task, planned)
         if planned.mode == "clarify":
             task.finish("completed")
             return planned.plan.question
@@ -547,6 +555,16 @@ def generate_reply(
         if typed is error:
             raise
         raise typed from error
+
+
+def _route_or_reject(task, planned):
+    """Apply the Agent Router (5.3); an unsupported task ends here, before any model turn."""
+
+    routing = task.route(planned)
+    if routing is not None and routing.rejected:
+        raise LLMError(ErrorCode.UNSUPPORTED_TASK,
+                       message=f"SOLOMON cannot do this task: {routing.reason}.", cause=routing.reason)
+    return routing
 
 
 def _typed_error(error: BaseException) -> LLMError:
@@ -731,8 +749,9 @@ def stream_model_response(
         if SETTINGS.planner:
             yield make_sse_event({"type": "agent_status", "status": "planning", "message": "Planning the task"})
         planned = task.plan_request(documents=int(task.has_documents))
+        routing = _route_or_reject(task, planned)
         if SETTINGS.planner:
-            yield make_sse_event(planned.event())
+            yield make_sse_event(planned.event(routing))
         if planned.mode == "clarify":
             question = planned.plan.question
             yield make_sse_event({"token": question})

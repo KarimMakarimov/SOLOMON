@@ -45,6 +45,8 @@ class TaskRecord:
     plan_mode: str | None = None  # direct | plan | clarify | unplanned (5.2)
     active_plan_id: str | None = None
     planning_outcome: str | None = None  # why there is no plan, or how it was made
+    selected_agent: str | None = None  # the agent, or a workflow's agents joined with '+' (5.3)
+    routing: dict[str, Any] | None = None  # the Agent Router's decision (5.3)
 
 
 @dataclass
@@ -312,7 +314,7 @@ class InMemoryContextStore:
 
 _TASK_COLUMNS = ("id, conversation_id, goal, status, active_checkpoint_id, rounds_used, tool_calls_used, "
                  "prompt_tokens_total, completion_tokens_total, error_code, created_at, updated_at, "
-                 "plan_mode, active_plan_id, planning_outcome")
+                 "plan_mode, active_plan_id, planning_outcome, selected_agent, routing")
 _PLAN_COLUMNS = ("id, task_id, version, mode, source, status, body, body_sha256, derived, validation_errors, "
                  "planner_ms, prompt_tokens, completion_tokens, created_at")
 _EXECUTION_COLUMNS = ("id, task_id, call_id, round, tool, arguments_sha256, arguments_preview, idempotent, "
@@ -332,7 +334,7 @@ def _str(value: Any) -> str | None:
 
 def _task(row) -> TaskRecord:
     return TaskRecord(str(row[0]), row[1], row[2], row[3], _str(row[4]), *row[5:12], row[12], _str(row[13]),
-                      row[14])
+                      row[14], row[15], row[16])
 
 
 def _plan(row) -> PlanRecord:
@@ -367,11 +369,12 @@ class PostgresContextStore:
         with self._connect() as connection:
             connection.execute(
                 f"INSERT INTO tasks ({_TASK_COLUMNS}) VALUES "
-                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (task.id, task.conversation_id, task.goal, task.status, task.active_checkpoint_id,
                  task.rounds_used, task.tool_calls_used, task.prompt_tokens_total,
                  task.completion_tokens_total, task.error_code, task.created_at, task.updated_at,
-                 task.plan_mode, task.active_plan_id, task.planning_outcome),
+                 task.plan_mode, task.active_plan_id, task.planning_outcome, task.selected_agent,
+                 Jsonb(task.routing) if task.routing is not None else None),
             )
 
     def get_task(self, task_id):
@@ -384,10 +387,12 @@ class PostgresContextStore:
         if unknown:
             raise ValueError(f"unknown task fields: {sorted(unknown)}")
         assignments = ", ".join(f"{name} = %s" for name in fields)
+        values = [Jsonb(value) if name == "routing" and value is not None else value
+                  for name, value in fields.items()]
         with self._connect() as connection:
             connection.execute(
                 f"UPDATE tasks SET {assignments}, updated_at = NOW() WHERE id = %s",
-                (*fields.values(), task_id),
+                (*values, task_id),
             )
 
     def latest_task(self, conversation_id, statuses):

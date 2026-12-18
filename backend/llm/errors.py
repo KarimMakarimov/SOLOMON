@@ -21,6 +21,8 @@ class ErrorCode(str, Enum):
     CONTEXT_CHECKPOINT_FAILED = "CONTEXT_CHECKPOINT_FAILED"
     CONTEXT_RESTORE_FAILED = "CONTEXT_RESTORE_FAILED"
     MODEL_ERROR = "MODEL_ERROR"
+    # Agent Router (roadmap 5.3): no registered agent may do what the task needs.
+    UNSUPPORTED_TASK = "UNSUPPORTED_TASK"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -32,6 +34,7 @@ HTTP_STATUS = {
     ErrorCode.CONTEXT_CHECKPOINT_FAILED: 500,
     ErrorCode.CONTEXT_RESTORE_FAILED: 500,
     ErrorCode.MODEL_ERROR: 502,
+    ErrorCode.UNSUPPORTED_TASK: 422,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 
@@ -49,6 +52,7 @@ MESSAGES = {
     ErrorCode.CONTEXT_RESTORE_FAILED: "SOLOMON could not restore the task's progress after compacting the "
                                       "context, so it stopped the task. Completed steps are kept.",
     ErrorCode.MODEL_ERROR: "The model could not produce an answer.",
+    ErrorCode.UNSUPPORTED_TASK: "SOLOMON has no agent that may do what this task needs.",
     ErrorCode.INTERNAL_ERROR: "Something went wrong while preparing the answer.",
 }
 

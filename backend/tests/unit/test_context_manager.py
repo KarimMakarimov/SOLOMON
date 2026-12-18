@@ -803,3 +803,23 @@ def test_broken_call_arguments_are_replaced_before_counting():
     assert json.loads(first["function"]["arguments"]) == {"_invalid_arguments": '{"name": "unterminated'}
     assert second["function"]["arguments"] == '{"name": "ok"}'
     assert broken["tool_calls"][0]["function"]["arguments"] == '{"name": "unterminated'  # input untouched
+
+
+def test_checkpoint_names_the_tasks_agents_and_refuses_a_different_one():
+    store, task, _ = checkpoint_fixture()
+    store.update_task(task.id, selected_agent="calculator",
+                      routing={"outcome": "single", "tools": ["calculate_average"]})
+    checkpoint = build_checkpoint(
+        task=store.get_task(task.id), executions=store.executions(task.id), previous=None, reason="threshold",
+        tools=["calculate_average"], model={"model_id": "m.gguf", "n_ctx": 8192, "template_sha256": "t" * 64},
+        max_rounds=25, max_tool_calls=20, resolve=no_artifacts,
+    )
+    assert checkpoint.agent.agent_id == "calculator"
+    validate_checkpoint(checkpoint.model_dump(mode="json"), store, task_id=task.id, resolve=no_artifacts)
+
+    store.update_task(task.id, selected_agent="calculator+spreadsheet")
+    with pytest.raises(CheckpointInvalid, match="agent: checkpoint names calculator"):
+        validate_checkpoint(checkpoint.model_dump(mode="json"), store, task_id=task.id, resolve=no_artifacts)
+    store.update_task(task.id, selected_agent="calculator", routing={"outcome": "single", "tools": []})
+    with pytest.raises(CheckpointInvalid, match="tools the task's agents were not given"):
+        validate_checkpoint(checkpoint.model_dump(mode="json"), store, task_id=task.id, resolve=no_artifacts)

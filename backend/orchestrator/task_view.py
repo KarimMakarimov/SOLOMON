@@ -39,12 +39,16 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
     plan = PlanBody.model_validate(record.body) if record is not None else None
     derived = dict(record.derived) if record is not None else {}
 
+    routing = task.routing or {}
+    step_agents = {step: a["agent_id"] for a in routing.get("assignments", []) for step in a.get("steps", [])}
+    tool_agents = routing.get("tool_agents", {})
+
     steps, unplanned, now = [], [], None
     if plan is not None:
         progressed, unplanned = progress(plan, executions, finished=task.status == "completed")
         by_id = {step.id: step for step in plan.steps}
-        steps = [{**step.as_dict(), "depends_on": step.depends_on, "done_when": by_id[step.id].done_when}
-                 for step in progressed]
+        steps = [{**step.as_dict(), "depends_on": step.depends_on, "done_when": by_id[step.id].done_when,
+                  "agent": step_agents.get(step.id)} for step in progressed]
         found = current_step(progressed)
         now = found.id if found is not None and task.status not in ("completed", "failed", "cancelled") else None
 
@@ -52,6 +56,7 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
     for execution in executions:
         tool_results.append({
             "execution_id": execution.id, "round": execution.round, "tool": execution.tool,
+            "agent": tool_agents.get(execution.tool),
             "status": execution.status, "ok": execution.ok, "idempotent": execution.idempotent,
             "arguments_preview": execution.arguments_preview, "deduplicated_from": execution.deduplicated_from,
             "result": _result_preview(execution.result),
@@ -86,7 +91,10 @@ def task_representation(store: ContextStore, task_id: str, *, max_rounds: int, m
         "current_step": now,
         "unplanned_executions": unplanned,
         "required_capabilities": derived.get("required_capabilities", []),
-        "selected_agent": derived.get("agent", "general"),
+        "selected_agent": task.selected_agent,
+        "agents": routing.get("agents", []),
+        "routing": {"outcome": routing.get("outcome"), "assignments": routing.get("assignments", []),
+                    "tools": routing.get("tools", []), "reason": routing.get("reason", "")} if routing else None,
         "required_tools": derived.get("required_tools", []),
         "risk_level": derived.get("risk_level"),
         "approval_expected_for": derived.get("approval_expected_for", []),

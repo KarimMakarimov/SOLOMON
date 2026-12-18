@@ -28,7 +28,6 @@ MAX_STEPS_LIMIT = 12  # after merging repeated steps (settings: 1–12)
 RAW_STEPS_LIMIT = 20  # what the model may write; small models write one step per item
 MAX_CALLS_PER_STEP = 20
 ANSWER_CAPABILITY = "answer"
-GENERAL_AGENT = "general"
 RISK_ORDER = ("low", "medium", "high")
 
 TEXT_LIMITS = {"objective": 300, "question": 400, "title": 200, "done_when": 300, "item": 300}
@@ -309,7 +308,6 @@ def derive(plan: PlanBody, *, tools: dict[str, Any], asks: Callable[[Any], bool]
         "required_capabilities": capabilities,
         "risk_level": max(risks, key=RISK_ORDER.index) if risks else "low",
         "approval_expected_for": [spec.name for spec in specs if asks(spec)],
-        "agent": GENERAL_AGENT,
         "planned_tool_calls": sum(step.calls for step in plan.steps if step.tool),
         "budget": {"max_rounds": max_rounds, "max_tool_calls": max_tool_calls},
     }

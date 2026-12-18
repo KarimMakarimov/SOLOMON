@@ -1,9 +1,5 @@
 [
  {
-  "run": 9,
-  "code": "5.1",
-  "limit": 6000,
-  "sets": 8,
   "plan": null,
   "planner_s": 0.0,
   "seconds": null,
@@ -15,13 +11,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 10,
+  "plan_note": false,
+  "run": 9,
   "code": "5.1",
   "limit": 6000,
-  "sets": 8,
+  "sets": 8
+ },
+ {
   "plan": null,
   "planner_s": 0.0,
   "seconds": null,
@@ -33,13 +29,13 @@
   "workbook_ok": false,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 11,
+  "plan_note": false,
+  "run": 10,
   "code": "5.1",
   "limit": 6000,
-  "sets": 8,
+  "sets": 8
+ },
+ {
   "plan": null,
   "planner_s": 0.0,
   "seconds": null,
@@ -51,13 +47,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
+  "plan_note": false,
+  "run": 11,
+  "code": "5.1",
+  "limit": 6000,
+  "sets": 8
  },
  {
-  "run": 12,
-  "code": "5.1",
-  "limit": 8192,
-  "sets": 12,
   "plan": null,
   "planner_s": 0.0,
   "seconds": null,
@@ -69,13 +65,13 @@
   "workbook_ok": false,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 13,
+  "plan_note": false,
+  "run": 12,
   "code": "5.1",
   "limit": 8192,
-  "sets": 12,
+  "sets": 12
+ },
+ {
   "plan": null,
   "planner_s": 0.0,
   "seconds": null,
@@ -87,13 +83,13 @@
   "workbook_ok": false,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 14,
+  "plan_note": false,
+  "run": 13,
   "code": "5.1",
   "limit": 8192,
-  "sets": 12,
+  "sets": 12
+ },
+ {
   "plan": null,
   "planner_s": 0.0,
   "seconds": null,
@@ -105,13 +101,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
+  "plan_note": false,
+  "run": 14,
+  "code": "5.1",
+  "limit": 8192,
+  "sets": 12
  },
  {
-  "run": 30,
-  "code": "5.2",
-  "limit": 6000,
-  "sets": 8,
   "plan": "plan",
   "planner_s": 17.0,
   "seconds": null,
@@ -123,13 +119,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 31,
+  "plan_note": false,
+  "run": 30,
   "code": "5.2",
   "limit": 6000,
-  "sets": 8,
+  "sets": 8
+ },
+ {
   "plan": "plan",
   "planner_s": 18.0,
   "seconds": null,
@@ -141,13 +137,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 32,
+  "plan_note": false,
+  "run": 31,
   "code": "5.2",
   "limit": 6000,
-  "sets": 8,
+  "sets": 8
+ },
+ {
   "plan": "plan",
   "planner_s": 17.7,
   "seconds": null,
@@ -159,13 +155,13 @@
   "workbook_ok": true,
   "link_ok": false,
   "false_validation_claim": false,
-  "plan_note": false
+  "plan_note": false,
+  "run": 32,
+  "code": "5.2",
+  "limit": 6000,
+  "sets": 8
  },
  {
-  "run": 36,
-  "code": "5.2",
-  "limit": 8192,
-  "sets": 12,
   "plan": "plan",
   "planner_s": 9.8,
   "seconds": null,
@@ -177,13 +173,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 37,
+  "plan_note": false,
+  "run": 36,
   "code": "5.2",
   "limit": 8192,
-  "sets": 12,
+  "sets": 12
+ },
+ {
   "plan": "plan",
   "planner_s": 7.8,
   "seconds": null,
@@ -195,13 +191,13 @@
   "workbook_ok": true,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
- },
- {
-  "run": 38,
+  "plan_note": false,
+  "run": 37,
   "code": "5.2",
   "limit": 8192,
-  "sets": 12,
+  "sets": 12
+ },
+ {
   "plan": "plan",
   "planner_s": 9.2,
   "seconds": null,
@@ -213,6 +209,118 @@
   "workbook_ok": false,
   "link_ok": true,
   "false_validation_claim": false,
-  "plan_note": false
+  "plan_note": false,
+  "run": 38,
+  "code": "5.2",
+  "limit": 8192,
+  "sets": 12
+ },
+ {
+  "plan": "plan",
+  "planner_s": 21.9,
+  "seconds": 82.8,
+  "averages": 8,
+  "creates": 2,
+  "validations": 1,
+  "handoffs": 4,
+  "error": null,
+  "workbook_ok": true,
+  "link_ok": true,
+  "false_validation_claim": false,
+  "plan_note": false,
+  "run": 40,
+  "code": "5.3",
+  "limit": 6000,
+  "sets": 8
+ },
+ {
+  "plan": "plan",
+  "planner_s": 22.0,
+  "seconds": 55.8,
+  "averages": 8,
+  "creates": 1,
+  "validations": 1,
+  "handoffs": 2,
+  "error": null,
+  "workbook_ok": true,
+  "link_ok": true,
+  "false_validation_claim": false,
+  "plan_note": false,
+  "run": 41,
+  "code": "5.3",
+  "limit": 6000,
+  "sets": 8
+ },
+ {
+  "plan": "plan",
+  "planner_s": 11.3,
+  "seconds": 73.3,
+  "averages": 8,
+  "creates": 2,
+  "validations": 1,
+  "handoffs": 3,
+  "error": null,
+  "workbook_ok": false,
+  "link_ok": true,
+  "false_validation_claim": false,
+  "plan_note": false,
+  "run": 42,
+  "code": "5.3",
+  "limit": 6000,
+  "sets": 8
+ },
+ {
+  "plan": "plan",
+  "planner_s": 10.4,
+  "seconds": 68.0,
+  "averages": 12,
+  "creates": 2,
+  "validations": 1,
+  "handoffs": 1,
+  "error": null,
+  "workbook_ok": false,
+  "link_ok": true,
+  "false_validation_claim": false,
+  "plan_note": false,
+  "run": 43,
+  "code": "5.3",
+  "limit": 8192,
+  "sets": 12
+ },
+ {
+  "plan": "plan",
+  "planner_s": 12.2,
+  "seconds": 59.7,
+  "averages": 12,
+  "creates": 1,
+  "validations": 1,
+  "handoffs": 1,
+  "error": null,
+  "workbook_ok": true,
+  "link_ok": true,
+  "false_validation_claim": false,
+  "plan_note": false,
+  "run": 44,
+  "code": "5.3",
+  "limit": 8192,
+  "sets": 12
+ },
+ {
+  "plan": "plan",
+  "planner_s": 9.6,
+  "seconds": 54.5,
+  "averages": 12,
+  "creates": 1,
+  "validations": 1,
+  "handoffs": 1,
+  "error": null,
+  "workbook_ok": true,
+  "link_ok": true,
+  "false_validation_claim": false,
+  "plan_note": false,
+  "run": 45,
+  "code": "5.3",
+  "limit": 8192,
+  "sets": 12
  }
 ]

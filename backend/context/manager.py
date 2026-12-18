@@ -31,8 +31,9 @@ from typing import Any, Callable
 
 from agent.events import AgentEvent, ContextCompacted
 from llm.errors import ErrorCode, LLMError
+from security import audit
 from llm.profiles import ModelProfile
-from tools.spec import ToolResult, ToolSpec
+from tools.spec import ToolError, ToolErrorCode, ToolResult, ToolSpec
 
 from .artifacts import resolve_artifact
 from .budget import ContextBudget
@@ -51,6 +52,7 @@ from orchestrator.plan import PlanBody, derive, plan_digest, render_plan_note
 from orchestrator.plan import progress as plan_progress
 from orchestrator.plan import completion_note as plan_completion_note
 from orchestrator.plan import normalize as normalize_plan
+from orchestrator.router import Routing, route
 
 from .store import ContextStore, PlanRecord, TaskRecord
 from .tokens import TokenCounter
@@ -92,9 +94,12 @@ class PlanOutcome:
     derived: dict[str, Any] = field(default_factory=dict)
     planner_ms: int = 0
 
-    def event(self) -> dict[str, Any]:
+    def event(self, routing: Routing | None = None) -> dict[str, Any]:
         event: dict[str, Any] = {"type": "plan", "mode": self.mode, "outcome": self.outcome,
                                  "plan_id": self.plan_id, "planner_ms": self.planner_ms}
+        if routing is not None:
+            event["agents"] = routing.agent_ids
+            event["routing"] = routing.outcome
         if self.plan is not None:
             event.update(
                 objective=self.plan.objective, assumptions=self.plan.assumptions,
@@ -122,6 +127,8 @@ class ContextManager:
         approval_status: Callable[[str], str | None] | None = None,
         temporary: bool = False,
         planner: Any = None,
+        agents: Any = None,
+        denied_tools: frozenset[str] = frozenset(),
     ) -> None:
         self.store = store
         self.counter = counter
@@ -133,6 +140,8 @@ class ContextManager:
         self.summarizer = summarizer
         self.approval_status = approval_status
         self.temporary = temporary
+        self.agents = agents
+        self.denied_tools = frozenset(denied_tools)
         self.planner = planner
         self.composer = ContextComposer(counter, keep_tool_rounds=settings.context_keep_tool_rounds,
                                         elide_tool_tokens=settings.context_elide_tool_tokens)
@@ -273,6 +282,7 @@ class TaskContext:
         self.clarify_allowed = True
         self.plan: PlanBody | None = None
         self.plan_record: PlanRecord | None = None
+        self.routing: Routing | None = None
         self.session_id = str(uuid.uuid4())
         self._write(lambda: self.store.open_session(self.session_id, self.task_id, None), "open a context session")
 
@@ -337,6 +347,52 @@ class TaskContext:
         logger.info("Task %s: planner %s → %s in %s ms%s", self.task_id, result.outcome, outcome.mode, planner_ms,
                     f" ({len(result.plan.steps)} steps)" if result.plan is not None and result.plan.steps else "")
         return outcome
+
+    # ---------------------------------------------------------------- routing
+
+    def route(self, outcome: PlanOutcome) -> Routing | None:
+        """Choose the task's agents and restrict its tools to theirs (5.3); None without a registry.
+
+        A rejected routing changes nothing here: the caller ends the task.
+        Never raises for a store failure (the routing is still applied).
+        """
+
+        registry = self.manager.agents
+        if registry is None:
+            return None
+        try:
+            usable = self.manager.budget().usable
+        except Exception:  # the counter needs the model server; the composer still guards the budget
+            usable = None
+        routing = route(outcome.mode, outcome.plan if outcome.mode == "plan" else None, registry,
+                        denied=self.manager.denied_tools, usable_tokens=usable)
+        self.routing = routing
+        if not routing.rejected:
+            allowed = set(routing.tools)
+            self.sections.tools = [schema for schema in self.sections.tools
+                                   if schema["function"]["name"] in allowed]
+        self._write(lambda: self.store.update_task(self.task_id, selected_agent=routing.selected_agent,
+                                                   routing=routing.to_json()), "record the task's agents")
+        logger.info("Task %s: routed %s → %s, %s tools%s", self.task_id, routing.outcome,
+                    routing.selected_agent, len(routing.tools), f" ({routing.reason})" if routing.reason else "")
+        return routing
+
+    def _routed_execute(self, tool_call, *, call_id=None, approval=None) -> ToolResult:
+        """Run a tool only if the task's agents were given it; registered alone is not enough."""
+
+        routing = self.routing
+        name = tool_call.get("function", {}).get("name") if isinstance(tool_call, dict) else None
+        # Unknown names go on to the executor, which answers UNKNOWN_TOOL as before.
+        if routing is not None and name not in routing.tools and self.manager.lookup(str(name)) is not None:
+            logger.warning("Task %s: refused %s, not given to agents %s", self.task_id, name,
+                           routing.selected_agent)
+            audit.record("tool_call_not_routed", task_id=self.task_id, call_id=str(call_id or ""), tool=name,
+                         agents=routing.agent_ids, routing=routing.outcome)
+            return ToolResult(ok=False, tool=str(name), call_id=str(call_id or ""), error=ToolError(
+                code=ToolErrorCode.PERMISSION_DENIED,
+                message=f"Tool {name!r} is not available to this task's agents ({routing.selected_agent}).",
+            ))
+        return self.manager.execute(tool_call, call_id=call_id, approval=approval)
 
     def completion_note(self) -> str:
         """Planned tool steps the ledger does not show as done (5.2); "" when none or unplanned."""
@@ -406,7 +462,7 @@ class TaskContext:
         return content
 
     def execute(self, tool_call, *, call_id, round_number, approval=None):
-        content, execution_id = self.ledger.run(tool_call, call_id, round_number, self.manager.execute, approval)
+        content, execution_id = self.ledger.run(tool_call, call_id, round_number, self._routed_execute, approval)
         self.refs[call_id] = execution_id
         return content
 

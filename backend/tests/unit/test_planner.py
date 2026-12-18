@@ -75,7 +75,7 @@ def test_a_valid_plan_is_accepted_and_derived_facts_come_from_the_registry():
     assert [step.id for step in plan.steps] == ["s1", "s2", "s3"]
     assert derived["required_tools"] == ["calculate_average", "create_excel_workbook"]
     assert derived["required_capabilities"] == ["calculation", "spreadsheet.create", "answer"]
-    assert derived["risk_level"] == "low" and derived["agent"] == "general"
+    assert derived["risk_level"] == "low" and "agent" not in derived  # the router chooses (5.3)
     assert derived["approval_expected_for"] == ["create_excel_workbook"]
     assert derived["planned_tool_calls"] == 3
 

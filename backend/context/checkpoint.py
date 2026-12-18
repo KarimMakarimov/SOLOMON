@@ -367,7 +367,7 @@ def build_checkpoint(
                           phase="interrupted" if task.status == "interrupted" else "compacting"),
         "steps": Steps(active=active, completed=completed_steps,
                        dependencies={active.step_id: [completed_steps[-1].step_id]} if completed_steps else {}),
-        "agent": AgentBlock(tools=sorted(tools)),
+        "agent": AgentBlock(agent_id=task.selected_agent, tools=sorted(tools)),
         "executions": entries,
         "artifacts": artifacts,
         "errors": errors,
@@ -443,6 +443,10 @@ def validate_checkpoint(
         problems.append("task: not found")
     elif task.conversation_id != checkpoint.conversation_id:
         problems.append("task: conversation differs")
+    elif checkpoint.agent.agent_id is not None and checkpoint.agent.agent_id != task.selected_agent:
+        problems.append(f"agent: checkpoint names {checkpoint.agent.agent_id}, the task {task.selected_agent}")
+    elif task.routing and not set(checkpoint.agent.tools) <= set(task.routing.get("tools", [])):
+        problems.append("agent: checkpoint lists tools the task's agents were not given")
 
     ledger = {record.id: record.status for record in store.executions(task_id)}
     recorded = {entry.execution_id: entry.status for entry in checkpoint.executions}

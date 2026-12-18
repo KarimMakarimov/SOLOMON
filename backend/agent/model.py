@@ -46,10 +46,12 @@ def _request(settings: ModelSettings, messages: list[dict[str, Any]], max_tokens
     request: dict[str, Any] = {
         "model": settings.model,
         "messages": messages,
-        "tools": settings.tools,
-        "tool_choice": settings.tool_choice,
         "temperature": settings.temperature,
     }
+    if settings.tools:
+        # An agent without tools (5.3) sends none: an empty list is invalid for OpenAI-style servers.
+        request["tools"] = settings.tools
+        request["tool_choice"] = settings.tool_choice
     if max_tokens is not None:
         request["max_tokens"] = max_tokens
     if settings.extra_body:

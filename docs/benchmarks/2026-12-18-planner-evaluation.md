@@ -42,3 +42,15 @@ The runs in between (21–29, 33–35) found three faults, all fixed before runs
 3. In run 34 the model was cut off inside a tool call's JSON. The broken call then made llama-server answer 500 on every following request, so the task failed with `MODEL_ERROR` (confirmed live). Fixed: the composer replaces arguments that are not a JSON object before counting and sending.
 
 Six runs per configuration are a small sample. The planner clearly fixed "the tool was never called". Wrong workbook content remains, because the model writes the workbook spec itself; that is the job of verification against tool evidence (5.9).
+
+## 4. With the Agent Router (task 5.3)
+
+The same task, routed as the workflow `calculator+spreadsheet`. The judge now accepts values rounded to two decimals (42.33): a correct report value that the earlier exact comparison counted as wrong. All runs were judged again with the same rule (`results/2026-12-18-planner/e2e_verdicts.json`).
+
+| Code | Runs | Fully right | Notes |
+|---|---|---|---|
+| 5.1, no planner | 9–14 | 3/6 | one run without any average call; wrong rows in two workbooks |
+| 5.2, planner | 30–32, 36–38 | 4/6 | one `CONTEXT_OVERFLOW` at 6 000; one workbook with wrong rows |
+| 5.3, planner + router | 40–45 | 4/6 | no overflow; all average calls in every run; two workbooks with wrong rows (raw input numbers in run 42, run 43), 3 runs created a workbook twice |
+
+Planner time in these runs was 9.6–22 s (the system was short of RAM: 3 GiB free). Short requests, measured live: a greeting went to `general` with no tools, 2.3 s in total including planning; one average went to `calculator` with 3 tools, 7.1 s.

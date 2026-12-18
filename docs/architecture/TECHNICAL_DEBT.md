@@ -248,6 +248,7 @@
 ### TD-29 — Fixed prompt floor is large for small context limits (S3)
 - **Verified (2026-12-18):** with Qwen3.5 the six tool schemas cost 1 392 tokens; with the system prompt, the request and the task state the context after a handoff is ≈ 3 000 tokens. With `SOLOMON_CONTEXT_LIMIT_TOKENS=6000` (usable 3 696) a large `create_excel_workbook` call can no longer fit and the task stops with `CONTEXT_OVERFLOW` (correct, but early). The default (32 768) leaves ample room.
 - **Fix:** send only the tools a step needs (tool router, 5.4).
+- **5.3:** the Agent Router sends only the selected agents' tools: no tools for direct answers (292 instead of 1 682 prompt tokens), 3 tools for a calculation (743). Workflows that need both agents still carry all six; per-step restriction comes with the execution loop (5.8). No `CONTEXT_OVERFLOW` in 3 runs at the 6 000 limit.
 - **5.2:** the plan note adds about 300 tokens; to keep a 6 000-token limit workable the post-handoff state was trimmed (no duplicate "not called yet" lines, 80-character argument summaries, 8-digit execution references). One of six planned runs at that limit still ended with `CONTEXT_OVERFLOW`.
 
 ### TD-30 — Planning adds 2–18 s per request (S3)

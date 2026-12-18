@@ -74,7 +74,10 @@ def judge(result: dict, sets) -> dict:
         sheet = openpyxl.load_workbook(resolve_excel_workbook(created[-1])[0], data_only=True).worksheets[0]
         values = [round(float(row[1]), 4) for row in sheet.iter_rows(values_only=True)
                   if len(row) > 1 and isinstance(row[1], (int, float))]
-        workbook_ok = values[: len(sets)] == [round(mean(s), 4) for s in sets]
+        expected = [mean(s) for s in sets]
+        # Rounding to two decimals (42.33) is a correct report value.
+        workbook_ok = len(values) >= len(sets) and all(abs(got - want) <= 0.005 + 1e-9
+                                                       for got, want in zip(values, expected))
     answer = result["answer"]
     validated = "validate_excel_workbook" in calls
     claims = bool(re.search(r"валидац|провер|validat", answer, re.I))
